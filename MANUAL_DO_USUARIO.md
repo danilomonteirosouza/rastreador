@@ -81,7 +81,7 @@ O dispositivo envia a posição cerca de **uma vez por minuto**. Ele usa a rede 
 
 ### 3.2 Para o aplicativo (Flutter)
 
-1. Instale o **Flutter** (canal *stable*, versão 3.24 ou superior) e o **Android Studio** (com Android SDK).
+1. Instale o **Flutter** (canal *stable*, versão 3.47 ou superior), o **Android Studio** (com Android SDK) e o **Java 17**. O projeto usa Gradle 9.3.1, Android Gradle Plugin 9.1.0 e Kotlin 2.4.0 (baixados automaticamente no primeiro build).
 2. Rode `flutter doctor` no terminal e resolva os itens apontados.
 3. Para gerar a versão de iPhone, é necessário um computador macOS com Xcode.
 
@@ -117,12 +117,12 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 | T-Call A7670 (versão V1.1) | `#define LILYGO_T_CALL_A7670_V1_1` |
 | T-A7670E / T-A7670SA / T-A7670G (R2) | `#define LILYGO_T_A7670` |
 
-> Na **T-A7670**, o GPIO 33 é usado pelo modem. Antes de gravar nessa placa, altere ou remova a saída `LED` (GPIO 33) no início do `rastreador.ino`. Veja o README, seção 5.1.
+> Na **T-A7670**, o GPIO 33 é usado pelo modem. Antes de gravar nessa placa, altere a saída `kLedPin` (GPIO 33) em `src/config/app_config.h`. Veja o README, seção 5.1.
 
 ### 4.4 Gravação
 
 1. Abra `dispositivo/rastreador/rastreador.ino` na Arduino IDE.
-2. Em **Ferramentas**, escolha a placa ESP32 e a **porta** serial da placa.
+2. Em **Ferramentas**, escolha a placa **ESP32 Dev Module** e a **porta** serial da placa. A pasta `src/` (as demais partes do firmware) é compilada junto automaticamente.
 3. Clique em **Carregar** (seta para a direita) e aguarde "Carregamento concluído".
 4. Abra o **Monitor Serial** em **115200** e acompanhe o boot. O esperado é:
    - `Modem respondeu em 115200` e `SIM card pronto`;
@@ -153,6 +153,7 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 3. O instalador fica em `aplicativo/build/app/outputs/flutter-apk/app-release.apk`.
 4. Copie o APK para o celular Android e instale. Será necessário permitir "instalar apps de fontes desconhecidas".
 5. Para testar com o celular conectado ao computador por USB, use `flutter run`.
+6. (Opcional) Rode os testes automáticos de cada módulo, por exemplo `cd packages/monitoring` e `flutter test` (veja o README, seção 6.9).
 
 ---
 
@@ -162,11 +163,12 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 
 1. Ligue o dispositivo em **área aberta** (o GPS precisa de céu visível). A primeira posição pode levar alguns minutos.
 2. Abra o aplicativo e toque na **engrenagem** (canto superior direito).
-3. Confira **Endereço HiveMQ**, **Usuário**, **Senha** e **Tópico de Escuta** (`rastreador`).
+3. Confira **Endereço do broker MQTT**, **Usuário**, **Senha** e **Tópico de Escuta** (`rastreador`).
 4. Preencha:
    - **Raio de atuação (metros)** – tamanho da área permitida (ex.: `500`);
    - **Telefone de notificação (com DDI)** – número que receberá o alerta, só com números (ex.: `5581999999999`).
-5. Toque em **CONECTAR SISTEMA**. O indicador muda para **ONLINE** e a engrenagem fica verde.
+5. Se quiser, escolha o **Serviço de mapa** (padrão: OpenStreetMap).
+6. Toque em **CONECTAR SISTEMA**. O indicador muda para **ONLINE** e a engrenagem fica verde.
 
 ### 7.2 Definir a área (cerca virtual)
 
@@ -183,6 +185,7 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 | Marcador amarelo e círculo | centro e limite da área |
 | LATITUDE / LONGITUDE | última posição recebida |
 | MENSAGEM BRUTA | último dado recebido do servidor |
+| Ícone (i) no canto do mapa | créditos do serviço de mapa (ex.: © OpenStreetMap contributors) |
 
 ### 7.4 Alertas
 
@@ -199,7 +202,7 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 
 ### 7.6 Observações
 
-- As configurações do aplicativo **não ficam salvas**: confira raio e telefone sempre que abrir.
+- As configurações (endereço, usuário, tópico, raio, telefone e mapa) **ficam salvas no celular**. A **senha não é salva**: ela vem do `secrets.dart` usado para gerar o aplicativo.
 - Use **um celular por usuário MQTT**. Dois celulares com o mesmo usuário derrubam a conexão um do outro.
 
 ---
@@ -222,7 +225,7 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 ### 8.3 Chip e plano de dados
 
 - Use chip **sem PIN** e com plano de dados ativo. O dispositivo envia pouco tráfego, mas fica conectado continuamente.
-- Ao trocar de operadora, confira se ela está na lista do firmware (Vivo, TIM, Claro). Para outra operadora, inclua a APN na tabela `apns[]` do `rastreador.ino`.
+- Ao trocar de operadora, confira se ela está na lista do firmware (Vivo, TIM, Claro). Para outra operadora, inclua a APN na tabela `kApns[]` em `dispositivo/rastreador/src/config/app_config.h`.
 
 ### 8.4 Senhas
 
@@ -240,7 +243,7 @@ Para montar novas unidades ou levar o projeto a outra escola:
 3. **Servidor:** use o mesmo cluster HiveMQ ou crie um por escola (seção 5).
 4. **Vários dispositivos ao mesmo tempo:**
    - cada placa já se identifica no servidor por um código único (`ESP32-A7670E-<MAC>`);
-   - porém **todas publicam no mesmo tópico `rastreador`**, e o aplicativo acompanha **um tópico por vez**. Para acompanhar animais separadamente, mude o nome do tópico no firmware (`topicBasicSensors`, no início do `rastreador.ino`) – por exemplo `rastreador/animal01` – e informe o mesmo nome no campo **Tópico de Escuta** do aplicativo.
+   - porém **todas publicam no mesmo tópico `rastreador`**, e o aplicativo acompanha **um tópico por vez**. Para acompanhar animais separadamente, mude o nome do tópico no firmware (`kTopicPosition` e `kTopicCommands`, em `src/config/app_config.h`) – por exemplo `rastreador/animal01` – e informe o mesmo nome no campo **Tópico de Escuta** do aplicativo.
 5. **Grave** cada placa (seção 4.4) e **teste** com o monitor serial e o aplicativo antes de usar.
 6. **Registre** cada unidade (número da placa, chip, tópico) em uma planilha da bancada.
 7. **Invólucro:** o filamento PLA do laboratório pode ser usado para imprimir caixas de proteção. Mantenha as antenas livres de metal.
@@ -252,7 +255,7 @@ Para montar novas unidades ou levar o projeto a outra escola:
 |---|---|
 | Iniciante | gravar o firmware, ler o monitor serial e acompanhar as etapas de conexão |
 | Intermediário | publicar posições de teste pelo Web Client do HiveMQ e observar o aplicativo e os alertas |
-| Avançado | criar um tópico por animal; salvar as configurações do aplicativo; adicionar leitura de bateria |
+| Avançado | criar um tópico por animal; adicionar um novo serviço de mapa (`MapProvider`) ou canal de alerta (`AlertChannel`); adicionar leitura de bateria |
 | Projeto | alerta por SMS, sensor de violação, histórico de trajetos, invólucro em 3D |
 
 ---
@@ -270,6 +273,7 @@ Para montar novas unidades ou levar o projeto a outra escola:
 | Aplicativo em **OFFLINE** | confira endereço, usuário e senha do HiveMQ e a internet do celular |
 | Posições não chegam ao aplicativo | o "Tópico de Escuta" deve ser igual ao do dispositivo (`rastreador`) |
 | O WhatsApp não abre no alerta | preencha o telefone com DDI e DDD, só números |
+| O mapa escolhido não aparece | o serviço exige chave; sem ela, o aplicativo usa o OpenStreetMap |
 | Alerta de "desconectado" sem motivo aparente | o GPS demorou a obter posição naquele ciclo; observe se a posição volta no ciclo seguinte |
 
 Mais detalhes no [README técnico](README.md), seção 9.

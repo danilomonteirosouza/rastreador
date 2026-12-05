@@ -1,0 +1,20 @@
+name: bovitrace_monitoring
+description: Microfrontend de monitoramento do BoviTrace – cerca virtual (geofence) e detecção de rastreador sem sinal.
+publish_to: 'none'
+version: 1.0.0
+resolution: workspace
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bovitrace_core:
+  equatable: ^2.0.7
+  flutter_bloc: ^9.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  bloc_test: ^10.0.0

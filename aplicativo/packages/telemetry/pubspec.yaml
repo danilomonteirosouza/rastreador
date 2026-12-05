@@ -1,0 +1,21 @@
+name: bovitrace_telemetry
+description: Microfrontend de telemetria do BoviTrace – conexão ao broker MQTT, interpretação das mensagens de posição e painel de dados.
+publish_to: 'none'
+version: 1.0.0
+resolution: workspace
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bovitrace_core:
+  equatable: ^2.0.7
+  flutter_bloc: ^9.1.1
+  mqtt_client: ^10.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  bloc_test: ^10.0.0

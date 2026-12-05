@@ -1,0 +1,21 @@
+name: bovitrace_settings
+description: Microfrontend de configurações do BoviTrace – parâmetros do broker, da cerca, do alerta e do mapa, salvos no aparelho.
+publish_to: 'none'
+version: 1.0.0
+resolution: workspace
+
+environment:
+  sdk: ^3.11.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bovitrace_core:
+  equatable: ^2.0.7
+  flutter_bloc: ^9.1.1
+  shared_preferences: ^2.5.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  bloc_test: ^10.0.0

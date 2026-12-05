@@ -49,7 +49,7 @@ flowchart LR
     subgraph DISP["Dispositivo – LilyGO T-Call A7670E"]
         GNSS["GNSS integrado<br/>(AT+CGNSSINFO)"]
         MODEM["Modem SIMCom A7670E<br/>LTE Cat-1 + GSM"]
-        ESP["ESP32<br/>firmware rastreador.ino"]
+        ESP["ESP32<br/>firmware v2 (camadas em src/)"]
         WIFI["Wi-Fi do ESP32<br/>(contingência)"]
         GNSS --- MODEM
         ESP <-- "UART (SerialAT)<br/>comandos AT" --> MODEM
@@ -61,8 +61,8 @@ flowchart LR
     end
 
     subgraph CEL["Celular do produtor"]
-        APP["Aplicativo Flutter<br/>(mqtt_client)"]
-        MAPA["Mapa OpenStreetMap<br/>(flutter_map)"]
+        APP["Aplicativo Flutter v2<br/>(shell + microfrontends)"]
+        MAPA["Serviço de mapa (MapProvider)<br/>padrão: OpenStreetMap"]
         WA["WhatsApp<br/>(link wa.me)"]
         APP --> MAPA
         APP --> WA
@@ -124,20 +124,25 @@ flowchart TD
 
 ```
 rastreador/
-├── README.md                         ← esta documentação
+├── README.md / MANUAL_DO_USUARIO.md  ← documentação técnica e manual
 ├── .gitignore                        ← ignora os arquivos de credenciais locais
 ├── dispositivo/
 │   └── rastreador/                   ← sketch Arduino (a pasta tem o mesmo nome do .ino)
-│       ├── rastreador.ino            ← firmware do dispositivo
+│       ├── rastreador.ino            ← raiz de composição (cria os objetos; setup/loop)
+│       ├── src/                      ← firmware em camadas (seção 5.3)
+│       │   ├── platform/  config/  core/  ports/  hal/  adapters/  app/
 │       ├── utilities.h               ← mapa de pinos das placas LilyGO (seleção da placa)
 │       ├── secrets.example.h         ← modelo de credenciais (copiar para secrets.h)
 │       └── readme.md                 ← comandos AT básicos de diagnóstico
-└── aplicativo/                       ← projeto Flutter
-    ├── pubspec.yaml / pubspec.lock   ← dependências
+└── aplicativo/                       ← projeto Flutter (workspace Dart)
+    ├── pubspec.yaml / pubspec.lock   ← shell do aplicativo e lista do workspace
     ├── lib/
-    │   ├── main.dart                 ← todo o aplicativo (tela única)
+    │   ├── main.dart                 ← ponto de entrada
+    │   ├── app/                      ← shell: composição, tema, tela principal
     │   └── secrets.example.dart      ← modelo de credenciais (copiar para secrets.dart)
-    └── android/ ios/ web/ windows/ linux/ macos/   ← projetos de plataforma gerados pelo Flutter
+    ├── packages/                     ← microfrontends (seção 6.2)
+    │   ├── core/  map_kit/  telemetry/  monitoring/  alerts/  settings/
+    └── android/ ios/ web/ windows/ linux/ macos/   ← projetos de plataforma
 ```
 
 Os arquivos `dispositivo/rastreador/secrets.h` e `aplicativo/lib/secrets.dart` **não são versionados** (ver seção 7).
@@ -247,44 +252,89 @@ latitude: -7.5612345, longitude: -35.0012345
 
 | Item | Detalhe |
 |---|---|
-| IDE | Arduino IDE 2.x (ou PlatformIO) com o pacote de placas **ESP32 (Espressif)** |
-| Placa na IDE | módulo ESP32 compatível com a LilyGO (ex.: *ESP32 Dev Module* / *ESP32 Wrover Module*) |
+| IDE | Arduino IDE 1.8.19 ou 2.x (ou PlatformIO) com o pacote de placas **ESP32 (Espressif)** 3.x; os arquivos de `src/` são compilados automaticamente com o sketch |
+| Placa na IDE | **ESP32 Dev Module** (validada; FQBN `esp32:esp32:esp32`) |
 | Bibliotecas | **TinyGSM** com suporte a `TINY_GSM_MODEM_A7670` (versão distribuída no repositório de exemplos LilyGO-T-A76XX), **PubSubClient**, **StreamDebugger**; `WiFi` e `WiFiClientSecure` vêm com o pacote ESP32 |
 | Driver USB-serial | conforme o conversor da placa (CH340/CH9102) |
 | Monitor serial | **115200 baud** |
 
-### 5.3 Organização do firmware
+### 5.3 Organização do firmware (v2 – camadas)
 
-O firmware é um único sketch (`rastreador.ino`) organizado por blocos:
+O firmware segue os princípios **SOLID** e a **Clean Architecture**: a regra de negócio (rastrear, manter conexão, tratar comandos) depende apenas de **interfaces**; o hardware (modem, Wi-Fi, GPIO) fica em adaptadores que implementam essas interfaces. O `rastreador.ino` é só a **raiz de composição**: cria os objetos, injeta as dependências e executa `setup()`/`loop()`.
 
-| Bloco | Funções principais | Responsabilidade |
+```mermaid
+flowchart TB
+    INO["rastreador.ino<br/>raiz de composição"]
+    subgraph APP["src/app – casos de uso"]
+        CM["ConnectivityManager<br/>boot, failover 4G ⇄ Wi-Fi, reconexão MQTT"]
+        TS["TrackerService<br/>ciclo do GNSS e publicação"]
+        CP["CommandProcessor<br/>comandos e ACK"]
+    end
+    subgraph PORTS["src/ports – interfaces"]
+        INL["INetworkLink"]
+        IMT["IMessageTransport"]
+        IPP["IPositionProvider"]
+        IAC["IActuator"]
+    end
+    subgraph ADP["src/adapters"]
+        CL["CellularLink (4G)"]
+        WL["WifiLink"]
+        MMT["ModemMqttTransport<br/>AT+CMQTT*"]
+        WMT["WifiMqttTransport<br/>PubSubClient"]
+        GN["A7670Gnss<br/>AT+CGNSS*"]
+    end
+    subgraph HAL["src/hal"]
+        AT["ModemAt<br/>canal AT + TinyGSM"]
+        SIM["SimMonitor"]
+        GPIO["GpioActuator"]
+    end
+    CORE["src/core – ILogger/SerialLogger, PriorityWindow, NetworkState, GeoPosition<br/>src/config – app_config.h, root_ca"]
+    INO --> APP
+    CM --> INL & IMT
+    TS --> IPP
+    CP --> IAC
+    CL -.implementa.-> INL
+    WL -.implementa.-> INL
+    MMT -.implementa.-> IMT
+    WMT -.implementa.-> IMT
+    GN -.implementa.-> IPP
+    GPIO -.implementa.-> IAC
+    CL & MMT & GN --> AT
+    CL --> SIM
+```
+
+| Camada / arquivo | Classe | Responsabilidade |
 |---|---|---|
-| Log | `logInfo`, `logOk`, `logWarn`, `logErr`, `logStep` | mensagens com carimbo de tempo `[millis ms]` no monitor serial |
-| AT | `sendATExpect*`, `waitForResponseContains`, `AutoBaud` | envio de comandos AT e espera de respostas; descoberta automática da velocidade do modem |
-| Modem | `setupPins`, `initModem` | reset e pulso de liga do modem; leitura de `getModemInfo()` |
-| SIM | `getSimStatusFromAT`, `waitForSimReady`, `detectConfirmedSimRemoval`, `detectConfirmedSimReady` | estado do chip (`AT+CPIN?`) com filtro anti-ruído (debounce) |
-| Rádio/rede | `configureRadioBeforeRegistration`, `forceAutomaticOperatorSelection`, `waitForNetworkRegistration`, `recoverRadioFromUnknownSignal`, `cleanNetworkStateBeforeApn`, `reattachPacketDomain` | preparo do rádio, registro na rede e recuperação |
-| Dados móveis | `connectGsmWithApn`, `connectCellularWithFallback` | abertura de dados com as APNs de Vivo, TIM e Claro |
-| Wi-Fi | `connectWifiFallback`, `isWifiLinkHealthy`, `disconnectWifi` | conexão de contingência |
-| TLS no modem | `ensureRootCertificateInModem`, `uploadCertificateToModem`, `gsmMqttConfigureTls` | grava o certificado raiz no modem e configura o contexto SSL |
-| MQTT 4G | `gsmMqttStartService`, `gsmMqttAcquireClient`, `gsmMqttConnectBroker`, `gsmMqttPublish`, `gsmMqttSubscribe`, `connectMqttGsmFull` | cliente MQTT(S) nativo do A7670 (`AT+CMQTT*`) |
-| MQTT Wi-Fi | `prepareWifiMqttClient`, `connectMqttWifi`, `wifi_mqtt_callback` | PubSubClient sobre `WiFiClientSecure` |
-| Unificação | `publishMessageUnified`, `mqttConnectedUnified`, `connectMqttUnified`, `ensureMqtt` | mesma interface de publicação/reconexão para 4G e Wi-Fi |
-| Recepção 4G | `pollModemUrc`, `processModemLine` | lê as mensagens recebidas pelo modem (`+CMQTTRX*`) |
-| Comandos | `handleIncomingCommand`, `publishAck` | executa comandos e publica a confirmação |
-| Supervisão | `superviseNetwork`, `switchToWifiWithLogs`, `switchToCellularWithLogs` | verifica a saúde do link e faz a troca 4G ↔ Wi-Fi |
-| GNSS | `gpsPowerOn`, `readGps`, `startGpsPublishCycle`, `processGpsPublisher`, `publishGpsPayload` | máquina de estados de leitura e publicação da posição |
+| `src/config/app_config.h` | `cfg::` | tópicos, tempos, operadoras (`kApns`), pinos de saída; lê as credenciais de `secrets.h` |
+| `src/config/root_ca.*` | `kRootCa` | certificado ISRG Root X1 (TLS) |
+| `src/core/logger.*` | `ILogger`, `SerialLogger` | log `[millis ms] [INFO/OK/WARN/ERRO]` no monitor serial |
+| `src/core/priority_window.h` | `PriorityWindow` | janela de 5 s que pausa tarefas não críticas após um comando |
+| `src/core/network_state.h` | `NetworkState` | interface em uso (4G/Wi-Fi) e `systemReady` |
+| `src/ports/*` | `INetworkLink`, `IMessageTransport`, `IPositionProvider`, `IActuator` | contratos usados pelos casos de uso |
+| `src/hal/modem_at.*` | `ModemAt` | reset/PWRKEY, AutoBaud, envio de comandos AT e espera de respostas; expõe o TinyGSM |
+| `src/hal/sim_monitor.*` | `SimMonitor` | `AT+CPIN?` com filtro anti-ruído (debounce) de remoção/retorno |
+| `src/hal/gpio_actuator.h` | `GpioActuator` | saídas GPIO 17 (motor) e 33 (LED) |
+| `src/adapters/cellular_link.*` | `CellularLink` | preparo do rádio, registro, APNs Vivo/TIM/Claro, saúde do 4G |
+| `src/adapters/wifi_link.*` | `WifiLink` | Wi-Fi de contingência e saúde do enlace |
+| `src/adapters/modem_mqtt_transport.*` | `ModemMqttTransport` | MQTT(S) nativo do A7670 (certificado, TLS, CONNECT, PUB, SUB, recepção `+CMQTTRX*`) |
+| `src/adapters/wifi_mqtt_transport.*` | `WifiMqttTransport` | PubSubClient sobre `WiFiClientSecure` |
+| `src/adapters/a7670_gnss.*` | `A7670Gnss` | liga o GNSS e interpreta `AT+CGNSSINFO` |
+| `src/app/connectivity_manager.*` | `ConnectivityManager` | boot (4G ou Wi-Fi), supervisão a cada 15 s, failover, `ensureMqtt`, publicação unificada |
+| `src/app/tracker_service.*` | `TrackerService` | máquina de estados do GNSS e publicação a cada ciclo |
+| `src/app/command_processor.*` | `CommandProcessor` | comandos remotos e ACK em `rastreador/ack` |
+
+Para trocar uma peça (outro modem, outro GPS, outro transporte), crie uma classe que implemente a interface correspondente em `src/ports/` e altere apenas a montagem no `rastreador.ino`. A sequência de comandos AT, os tempos, os tópicos e as mensagens de log da v2 são os mesmos da v1.
 
 ### 5.4 Inicialização (`setup`)
 
 1. Abre o monitor serial (115200) e registra o modelo da placa (`PRODUCT_MODEL_NAME`).
-2. `setupPins()`: configura as saídas do projeto (GPIO 17 em nível baixo, GPIO 33 em nível alto), o pino de alimentação do modem quando existir (`BOARD_POWERON_PIN`), reset, PWRKEY e DTR.
-3. `initModem()`: inicia a UART do modem em 115200, aplica reset (100 ms + 2,6 s), pulso no PWRKEY e procura a velocidade do modem (`AutoBaud`, testando 13 velocidades, 10 tentativas cada).
-4. Aguarda o SIM por até **10 s**:
+2. `GpioActuator::begin()` e `ModemAt::setupPins()`: configuram as saídas do projeto (GPIO 17 em nível baixo, GPIO 33 em nível alto), o pino de alimentação do modem quando existir (`BOARD_POWERON_PIN`), reset, PWRKEY e DTR.
+3. `ModemAt::powerOn()`: inicia a UART do modem em 115200, aplica reset (100 ms + 2,6 s), pulso no PWRKEY e procura a velocidade do modem (`AutoBaud`, testando 13 velocidades, 10 tentativas cada).
+4. `ConnectivityManager::bootConnect()` aguarda o SIM por até **10 s**:
    - **com SIM:** registra na rede e tenta dados móveis (seção 5.5); se falhar, cai para Wi-Fi;
    - **sem SIM:** vai direto para o Wi-Fi.
 5. Prepara o cliente MQTT da interface ativa e conecta ao HiveMQ (até 5 tentativas).
-6. Marca `systemReady = true` e inicia o primeiro ciclo de GNSS.
+6. Marca `systemReady = true` e inicia o primeiro ciclo de GNSS (`TrackerService::begin()`).
 
 Se o modem não responder, ou se não houver internet nem MQTT, o `setup` é encerrado e o dispositivo permanece inativo até ser reiniciado.
 
@@ -338,33 +388,36 @@ O A7670 tem cliente MQTT com TLS embutido. O firmware o utiliza por comandos AT:
 | Conexão | `AT+CMQTTCONNECT=0,"tcp://<servidor>:8883",60,1,"<usuário>","<senha>"` – keepalive 60 s, sessão limpa; sucesso = `+CMQTTCONNECT: 0,0` |
 | Publicação | `AT+CMQTTTOPIC` → `AT+CMQTTPAYLOAD` → `AT+CMQTTPUB=0,1,60,0` (QoS 1, não retida); sucesso = `+CMQTTPUB: 0,0` |
 | Assinatura | `AT+CMQTTSUBTOPIC=0,<len>,1` → `AT+CMQTTSUB=0`; sucesso = `+CMQTTSUB: 0,0` |
-| Recepção | mensagens não solicitadas `+CMQTTRXSTART` → `+CMQTTRXTOPIC` → `+CMQTTRXPAYLOAD` → `+CMQTTRXEND`, montadas em `processModemLine` |
-| Queda | `+CMQTTDISC` marca a sessão como desconectada; `ensureMqtt` reconecta |
+| Recepção | mensagens não solicitadas `+CMQTTRXSTART` → `+CMQTTRXTOPIC` → `+CMQTTRXPAYLOAD` → `+CMQTTRXEND`, montadas em `ModemMqttTransport::processLine` |
+| Queda | `+CMQTTDISC` marca a sessão como desconectada; `ConnectivityManager::ensureMqtt` reconecta |
 | Encerramento | `AT+CMQTTDISC=0,120` → `AT+CMQTTREL=0` → `AT+CMQTTSTOP` |
 
 - **Client ID:** `ESP32-A7670E-<MAC do ESP32 em hexadecimal>` (identificador único por placa).
 - **Ao conectar:** publica `Communication working properly` em `firstAttemptConnection` e assina `rastreador`.
+- **Senha fora do log:** no monitor serial, o `AT+CMQTTCONNECT` aparece com a senha mascarada (`********`); o comando enviado ao modem não muda.
 
 ### 5.9 MQTT pelo Wi-Fi
 
-- `PubSubClient` sobre `WiFiClientSecure`, com o certificado ISRG Root X1 (`setCACert(root_ca)`);
+- `PubSubClient` sobre `WiFiClientSecure`, com o certificado ISRG Root X1 (`setCACert(kRootCa)`);
 - mesmo servidor, porta, credenciais e Client ID do 4G;
-- até 5 tentativas por conexão; `wifiMqttClient.loop()` é chamado em vários pontos do laço (`mqttLoopSafe`);
-- buffer de mensagem de 512 bytes (`MSG_BUFFER_SIZE`).
+- até 5 tentativas por conexão; o `loop()` do cliente é chamado em vários pontos do laço e durante as esperas do modem (`ConnectivityManager::serviceTransport`);
+- buffer de mensagem de 512 bytes (`WifiMqttTransport`).
 
 ### 5.10 Leitura do GNSS e publicação da posição
 
+Implementada por `TrackerService` (estados) e `A7670Gnss` (comandos AT):
+
 ```mermaid
 stateDiagram-v2
-    [*] --> GPS_IDLE
-    GPS_IDLE --> GPS_POWER_ON: novo ciclo (a cada 60 s,<br/>se o MQTT estiver conectado)
-    GPS_POWER_ON --> GPS_WAIT_BEFORE_READ: CGNSSPWR=0, CGNSSMODE=1,<br/>CGNSSPWR=1 · espera 30 s
-    GPS_POWER_ON --> GPS_IDLE: falha ao ligar o GNSS
-    GPS_WAIT_BEFORE_READ --> GPS_READ_ATTEMPT: tempo de espera esgotado
-    GPS_READ_ATTEMPT --> GPS_PUBLISH: coordenadas válidas
-    GPS_READ_ATTEMPT --> GPS_WAIT_BEFORE_READ: sem fix · espera 5 s
-    GPS_READ_ATTEMPT --> GPS_IDLE: 60 tentativas sem fix
-    GPS_PUBLISH --> GPS_IDLE: publica no tópico rastreador
+    [*] --> Idle
+    Idle --> PowerOn: novo ciclo (a cada 60 s,<br/>se o MQTT estiver conectado)
+    PowerOn --> WaitBeforeRead: CGNSSPWR=0, CGNSSMODE=1,<br/>CGNSSPWR=1 · espera 30 s
+    PowerOn --> Idle: falha ao ligar o GNSS
+    WaitBeforeRead --> ReadAttempt: tempo de espera esgotado
+    ReadAttempt --> Publish: coordenadas válidas
+    ReadAttempt --> WaitBeforeRead: sem fix · espera 5 s
+    ReadAttempt --> Idle: 60 tentativas sem fix
+    Publish --> Idle: publica no tópico rastreador
 ```
 
 - **Leitura:** `AT+CGNSSINFO`. A resposta é separada por vírgulas e o firmware usa os campos de índice **5** (latitude), **6** (N/S), **7** (longitude) e **8** (E/W), em graus decimais. Sul e oeste tornam o valor negativo. Leituras vazias ou `0,0` são descartadas.
@@ -387,34 +440,37 @@ Ao receber qualquer mensagem, o firmware abre uma **janela de prioridade de 5 s*
 
 ### 5.12 Parâmetros de temporização
 
+Todas as constantes ficam em `src/config/app_config.h` (namespace `cfg`).
+
 | Constante | Valor | Uso |
 |---|---|---|
-| `gpsInterval` | 60 s | intervalo entre inícios de ciclo de GNSS |
-| `gpsInitialWaitMs` | 30 s | espera após ligar o GNSS |
-| `gpsRetryWaitMs` | 5 s | intervalo entre leituras sem fix |
-| `gpsMaxAttempts` | 60 | leituras por ciclo |
-| `networkCheckInterval` | 15 s | supervisão da rede |
-| `mqttReconnectInterval` | 5 s | intervalo mínimo entre reconexões MQTT |
-| `cellularRecoveryInterval` | 20 s | tentativas de recuperar o 4G |
-| `wifiRecoveryInterval` | 15 s | tentativas de recuperar o Wi-Fi |
-| `simPollInterval` | 4 s | intervalo mínimo entre leituras do SIM na supervisão |
-| `cellularReturnInterval` | 30 s | verificação de retorno ao 4G quando em Wi-Fi |
-| `mqttPriorityHoldMs` | 5 s | janela de prioridade após mensagem recebida |
-| `simAbsentConfirmThreshold` / `simReadyConfirmThreshold` | 2 / 2 | leituras para confirmar remoção/retorno do SIM |
-| Registro na rede | 45 s por operadora | `waitForNetworkRegistration` |
-| Espera do SIM no boot | 10 s | `waitForSimReady` |
-| Conexão Wi-Fi | 30 s | `connectWifiFallback` |
+| `kGpsIntervalMs` | 60 s | intervalo entre inícios de ciclo de GNSS |
+| `kGpsInitialWaitMs` | 30 s | espera após ligar o GNSS |
+| `kGpsRetryWaitMs` | 5 s | intervalo entre leituras sem fix |
+| `kGpsMaxAttempts` | 60 | leituras por ciclo |
+| `kNetworkCheckIntervalMs` | 15 s | supervisão da rede |
+| `kMqttReconnectIntervalMs` | 5 s | intervalo mínimo entre reconexões MQTT |
+| `kCellularRecoveryIntervalMs` | 20 s | tentativas de recuperar o 4G |
+| `kWifiRecoveryIntervalMs` | 15 s | tentativas de recuperar o Wi-Fi |
+| `kSimPollIntervalMs` | 4 s | intervalo mínimo entre leituras do SIM na supervisão |
+| `kCellularReturnIntervalMs` | 30 s | verificação de retorno ao 4G quando em Wi-Fi |
+| `kMqttPriorityHoldMs` | 5 s | janela de prioridade após mensagem recebida |
+| `kSimAbsentConfirmThreshold` / `kSimReadyConfirmThreshold` | 2 / 2 | leituras para confirmar remoção/retorno do SIM |
+| Registro na rede | 45 s por operadora | `CellularLink::waitForRegistration` |
+| `kBootSimWaitMs` | 10 s | espera do SIM no boot |
+| `kWifiConnectTimeoutMs` | 30 s | espera pela conexão Wi-Fi |
 
 ### 5.13 Logs
 
 - Todas as etapas são registradas no monitor serial com o prefixo `[<millis> ms] [INFO|OK|WARN|ERRO]` e títulos `==== ETAPA ====`.
-- Com `#define DUMP_AT_COMMANDS` (ativo por padrão), o tráfego AT entre ESP32 e modem também é espelhado no monitor serial (`StreamDebugger`). Comente essa linha para reduzir o volume de logs.
+- Com `#define DUMP_AT_COMMANDS` (ativo por padrão), o tráfego AT entre ESP32 e modem também é espelhado no monitor serial (`StreamDebugger`). Comente essa linha (no `rastreador.ino`) para reduzir o volume de logs.
+- A senha do broker não aparece no log (comando `AT+CMQTTCONNECT` mascarado).
 
 ### 5.14 Gravação do firmware
 
 1. Copie `secrets.example.h` para `secrets.h`, na mesma pasta, e preencha (seção 7).
 2. Confirme a placa selecionada em `utilities.h` (seção 5.1).
-3. Abra `dispositivo/rastreador/rastreador.ino` na Arduino IDE, selecione a placa ESP32 e a porta serial.
+3. Abra `dispositivo/rastreador/rastreador.ino` na Arduino IDE (a pasta `src/` é incluída automaticamente), selecione a placa **ESP32 Dev Module** e a porta serial.
 4. Compile e grave; abra o monitor serial em 115200 para acompanhar o boot.
 
 ---
@@ -423,70 +479,94 @@ Ao receber qualquer mensagem, o firmware abre uma **janela de prioridade de 5 s*
 
 ### 6.1 Tecnologias
 
-| Item | Versão (conforme `pubspec.yaml` / `pubspec.lock`) |
+| Item | Versão |
 |---|---|
-| Dart SDK | restrição `^3.5.4` no `pubspec.yaml`; o `pubspec.lock` atual exige Dart ≥ 3.9 e Flutter ≥ 3.24 |
-| `mqtt_client` | 10.5.1 – cliente MQTT (TLS) |
-| `flutter_map` | 7.0.2 – mapa com blocos do OpenStreetMap |
-| `latlong2` | 0.9.1 – coordenadas e cálculo de distância |
-| `url_launcher` | 6.3.1 – abertura do link do WhatsApp |
-| `lottie` | 2.7.0 – declarado, não utilizado no código atual |
-| `typed_data` | 1.4.0 – declarado |
-| `cupertino_icons` | 1.0.8 |
+| Flutter / Dart | Flutter 3.47 (canal stable), Dart 3.11; o projeto é um **workspace Dart** (`workspace:` no `pubspec.yaml`) |
+| Build Android | Gradle 9.3.1, Android Gradle Plugin 9.1.0, Kotlin 2.4.0, Java 17 |
+| `flutter_bloc` | 9.1 – gerência de estado (BLoC/Cubit) |
+| `equatable` | 2.0 – igualdade de entidades e estados |
+| `mqtt_client` | 10.x – cliente MQTT (TLS) |
+| `flutter_map` / `latlong2` | 7.0.2 / 0.9.1 – motor de mapa por blocos (usado pelo provedor padrão) |
+| `shared_preferences` | 2.5 – configurações salvas no aparelho |
+| `url_launcher` | 6.3 – abertura do link do WhatsApp |
+| `bloc_test`, `flutter_test`, `test` | testes unitários |
 
-Identificação Android atual: `applicationId` e `namespace` `com.example.app`; permissão `INTERNET`.
+Identificação Android: `applicationId` e `namespace` `com.example.app`; permissão `INTERNET`. Título do aplicativo: **BoviTrace**.
 
-### 6.2 Organização do código
+### 6.2 Arquitetura (v2 – microfrontends + Clean Architecture)
 
-Todo o aplicativo está em `aplicativo/lib/main.dart`:
+O aplicativo é um **shell** que compõe **microfrontends** – pacotes independentes em `aplicativo/packages/`. Cada pacote segue a Clean Architecture (`domain` → `data` → `presentation`) e **nenhum pacote de funcionalidade depende de outro**: todos dependem apenas do `core`. Quem liga um módulo ao outro é o shell (`lib/app/`).
 
-| Elemento | Papel |
-|---|---|
-| `SubmarineApp` | `MaterialApp` com tema escuro (título interno "Submarine Command") |
-| `MainCommandCenter` / `_MainCommandCenterState` | tela única "CENTRAL DE COMANDO": mapa, painel de dados e folha de configuração |
-| `_connectMqtt` / `_disconnectMqtt` | conexão com o broker |
-| `_subscribeToTopic` | assinatura e tratamento das mensagens recebidas |
-| `_processCoordinates` / `_processFallback` | interpretação dos três formatos de posição (seção 4.3) |
-| `_handleValidCoordinate` | registra o horário da última posição, define o centro inicial da cerca, atualiza o mapa e verifica a área |
-| `_checkAreaStatus` | cálculo da distância ao centro e alerta de saída da área |
-| `_startOfflineMonitor` | alerta de ausência de dados |
-| `_sendWhatsAppAlert` | montagem e abertura do link `wa.me` |
-| `_buildCirclePoints` | polígono de 120 pontos que desenha a cerca no mapa |
+```mermaid
+flowchart TB
+    subgraph SHELL["lib/ – shell"]
+        MAIN["main.dart"]
+        DEP["app/dependencies.dart<br/>raiz de composição"]
+        HOME["app/home_page.dart<br/>tela e ligação entre módulos"]
+    end
+    subgraph PKG["packages/ – microfrontends"]
+        TEL["telemetry<br/>MQTT + leitura das posições"]
+        MON["monitoring<br/>cerca virtual + sem sinal"]
+        ALE["alerts<br/>mensagens + WhatsApp"]
+        SET["settings<br/>configurações salvas"]
+        MAP["map_kit<br/>mapa agnóstico"]
+        CORE["core<br/>GeoPoint, TrackerEvent, Result, Logger, Clock"]
+    end
+    MAIN --> DEP --> HOME
+    HOME --> TEL & MON & ALE & SET & MAP
+    TEL & MON & ALE & SET & MAP --> CORE
+    TEL -- "posição (TelemetryBloc)" --> HOME
+    HOME -- "MonitoringPositionReceived" --> MON
+    MON -- "TrackerEvent<br/>(LeftGeofence, TrackerOffline)" --> HOME
+    HOME -- "SendTrackerAlert" --> ALE
+```
+
+| Pacote | `domain` | `data` | `presentation` |
+|---|---|---|---|
+| `core` (`bovitrace_core`) | `GeoPoint`, `GeoMath` (haversine), `TrackerEvent` (`LeftGeofence`, `ReturnedToGeofence`, `TrackerOffline`), `Result`, `Logger`, `Clock` | – | – |
+| `telemetry` | `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `PositionParser` (estratégias por formato), `TelemetryRepository`, `ConnectToBroker`, `DisconnectFromBroker` | `MqttTelemetryRepository` | `TelemetryBloc`; widgets `TelemetryStatusChip`, `PositionReadout`, `RawMessageLine` |
+| `monitoring` | `Geofence`, `GeofenceMonitor`, `OfflineWatchdog` | – | `MonitoringBloc` (publica `trackerEvents`); widget `GeofenceSummary` |
+| `alerts` | `AlertChannel`, `AlertMessageFormatter`, `SendTrackerAlert` | `WhatsAppAlertChannel` | – |
+| `settings` | `AppSettings`, `SettingsRepository` | `SharedPreferencesSettingsRepository` | `SettingsCubit`; `SettingsSheet` |
+| `map_kit` | `MapProvider`, `MapScene`, `MapProviderRegistry` | `TileMapProvider` (classe-base), `OpenStreetMapProvider` | renderização dentro de cada provedor |
+
+Princípios aplicados: **responsabilidade única** (cada classe faz uma coisa), **aberto/fechado** (novos formatos de mensagem, canais de alerta e serviços de mapa entram como novas classes), **inversão de dependência** (BLoCs e casos de uso dependem de interfaces; as implementações são escolhidas só em `dependencies.dart`).
 
 ### 6.3 Conexão MQTT
 
 | Parâmetro | Valor |
 |---|---|
-| Cliente | `MqttServerClient.withPort(host, clientId, 8883)` |
+| Implementação | `MqttTelemetryRepository` (`MqttServerClient.withPort(host, clientId, 8883)`) |
 | Segurança | `secure = true`, `SecurityContext.defaultContext` (certificados do sistema) |
-| Keepalive | 20 s |
-| Tempo limite de conexão | 10 s |
+| Keepalive / tempo limite | 20 s / 10 s |
 | Client ID | igual ao **usuário** informado na configuração |
 | Assinatura | tópico configurado (padrão `rastreador`), QoS 0 |
+| Formatos aceitos | `CompositePositionParser`: `latitude: X, longitude: Y` → JSON `{"lat":X,"lng":Y}` → `X, Y` (seção 4.3); coordenadas fora de ±90/±180 são descartadas |
 
 > Como o Client ID é o nome de usuário, dois celulares conectados ao mesmo tempo com o mesmo usuário derrubam a sessão um do outro.
 
 ### 6.4 Cerca virtual (área de atuação)
 
-- **Centro:** definido automaticamente pela **primeira posição recebida** ou, a qualquer momento, pelo botão **USAR POSIÇÃO ATUAL COMO CENTRO**.
+- **Regra:** `GeofenceMonitor` (pacote `monitoring`, domínio puro).
+- **Centro:** definido pela **primeira posição recebida** ou, a qualquer momento, pelo botão **USAR POSIÇÃO ATUAL COMO CENTRO**.
 - **Raio:** configurável em metros (padrão **500 m**; valores inválidos ou ≤ 0 voltam para 500).
-- **Cálculo:** distância geodésica (`Distance` do `latlong2`) entre o centro e a posição atual.
-- **Alerta de saída:** quando a distância passa do raio, é enviado **um** alerta; um novo alerta só ocorre depois que o animal voltar para dentro da área.
-- **Desenho:** círculo ciano no mapa; marcador amarelo no centro e marcador ciano na posição atual.
+- **Cálculo:** distância geodésica pela fórmula de haversine (`GeoMath.distanceMeters`).
+- **Alerta de saída:** **um** `LeftGeofence` por saída; o alerta é rearmado quando o animal volta (`ReturnedToGeofence`), quando o centro é redefinido ou a cada nova conexão.
+- **Desenho:** círculo ciano em metros reais (`CircleLayer`), marcador amarelo no centro e marcador ciano na posição atual.
 
 ### 6.5 Alerta de ausência de comunicação
 
-- Um temporizador verifica a cada **5 s** o tempo desde a última posição válida.
-- Se passar de **60 s**, envia **um** alerta "o tópico ... está desconectado", com a última localização conhecida.
-- O alerta é rearmado quando chega uma nova posição.
-- Esse alerta sinaliza falha, desligamento ou violação do dispositivo.
+- `OfflineWatchdog` é avaliado a cada **5 s** enquanto o aplicativo está conectado ao broker.
+- Se passar de **60 s** desde a última posição válida, gera **um** `TrackerOffline` ("o tópico ... está desconectado", com a última localização conhecida).
+- O alerta é rearmado quando chega uma nova posição ou a cada nova conexão.
 
 ### 6.6 Envio do alerta pelo WhatsApp
 
-- O número cadastrado é reduzido aos dígitos (`_sanitizePhone`) e deve incluir **DDI e DDD** (ex.: `5581999999999`).
-- O aplicativo abre `https://wa.me/<número>?text=<mensagem>` no WhatsApp (`LaunchMode.externalApplication`), com a mensagem pronta.
-- O envio é concluído pelo usuário no WhatsApp.
-- Sem telefone cadastrado, o aplicativo exibe "Defina o telefone de notificação para enviar alertas".
+- `SendTrackerAlert` formata a mensagem (`AlertMessageFormatter`) e a entrega pelo canal configurado (`WhatsAppAlertChannel`).
+- O número é reduzido aos dígitos (`WhatsAppAlertChannel.sanitizePhone`) e deve incluir **DDI e DDD** (ex.: `5581999999999`).
+- O aplicativo abre `https://wa.me/<número>?text=<mensagem>` no WhatsApp, com a mensagem pronta; o envio é concluído pelo usuário.
+- Sem telefone cadastrado, aparece "Defina o telefone de notificação para enviar alertas".
+- Para outro canal (SMS, e-mail, push), crie uma classe que implemente `AlertChannel` e troque-a em `dependencies.dart`.
 
 Mensagens geradas:
 
@@ -507,22 +587,54 @@ ALERTA: o tópico rastreador está desconectado.
 
 | Área | Conteúdo |
 |---|---|
-| Barra superior | título **CENTRAL DE COMANDO** e ícone de engrenagem (verde quando conectado) que abre a configuração |
-| Mapa (3/4 da tela) | OpenStreetMap; ao chegar uma posição, centraliza com zoom 15 |
-| Painel inferior | estado **ONLINE/OFFLINE**, latitude e longitude (7 casas), raio, centro da área e a última mensagem bruta recebida |
-| Folha de configuração | Endereço HiveMQ, Usuário, Senha, Tópico de Escuta, Raio de atuação (m), Telefone de notificação (com DDI); botões **USAR POSIÇÃO ATUAL COMO CENTRO**, **CONECTAR/RECONECTAR SISTEMA** e **DESCONECTAR** |
+| Barra superior | título **CENTRAL DE COMANDO** e engrenagem (verde quando conectado) que abre a configuração |
+| Mapa (3/4 da tela) | serviço escolhido (padrão OpenStreetMap), com a atribuição exigida pelo serviço; ao chegar uma posição, centraliza com zoom 15 |
+| Painel inferior | **ONLINE/OFFLINE**, latitude e longitude (7 casas), raio, centro da área e a última mensagem bruta |
+| Configuração | Endereço do broker MQTT, Usuário, Senha, Tópico de Escuta, Raio (m), Telefone (com DDI), **Serviço de mapa**; botões **USAR POSIÇÃO ATUAL COMO CENTRO**, **CONECTAR/RECONECTAR SISTEMA** e **DESCONECTAR** |
 
-O botão de conexão mostra **RECONECTAR SISTEMA** sempre que algum campo da configuração for alterado.
+O botão de conexão mostra **RECONECTAR SISTEMA** quando algum campo foi alterado. Os valores são **salvos no aparelho** ao conectar ou ao definir o centro (a senha não é salva – ver seção 7); a troca do serviço de mapa vale na hora.
 
-### 6.8 Compilação e execução
+### 6.8 Mapa agnóstico (vários serviços, inclusive pagos)
+
+O aplicativo não depende de um serviço de mapa específico. O contrato é a classe abstrata `MapProvider` (pacote `map_kit`); a tela entrega a ela uma `MapScene` (posição, cerca) e o provedor decide como desenhar.
+
+- **Serviços por blocos** (MapTiler, Mapbox, Esri, Thunderforest, Stadia...): basta **estender `TileMapProvider`** informando URL, atribuição e chave.
+- **Motores próprios** (ex.: Google Maps): estender `MapProvider` e implementar `buildMap`.
+- **Registro:** inclua o provedor na lista do `MapProviderRegistry` em `lib/app/dependencies.dart`; ele passa a aparecer em **Serviço de mapa**. Provedores sem chave (`requiresMissingKey`) não são usados – o aplicativo volta ao OpenStreetMap.
+
+```dart
+// Exemplo: serviço pago por blocos (a chave fica em secrets.dart).
+class MapTilerProvider extends TileMapProvider {
+  const MapTilerProvider({required this.apiKey});
+  final String apiKey;
+  @override String get id => 'maptiler';
+  @override String get displayName => 'MapTiler Streets';
+  @override String get urlTemplate =>
+      'https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key={key}';
+  @override Map<String, String> get urlParameters => {'key': apiKey};
+  @override List<String> get attributions => ['© MapTiler', '© OpenStreetMap contributors'];
+  @override bool get requiresMissingKey => apiKey.isEmpty;
+}
+```
+
+O provedor padrão `OpenStreetMapProvider` segue a política de uso do OSM: atribuição visível ("© OpenStreetMap contributors") e identificação do aplicativo.
+
+### 6.9 Compilação, testes e execução
 
 ```bash
 cd aplicativo
 cp lib/secrets.example.dart lib/secrets.dart   # e preencha (seção 7)
-flutter pub get
-flutter run                                    # celular/emulador conectado
+flutter pub get                                # resolve o workspace inteiro
+flutter analyze                                # análise estática (sem avisos)
+(cd packages/core && dart test)                # testes de cada pacote
+(cd packages/telemetry && flutter test)        # idem: monitoring, alerts, map_kit, settings
+flutter run                                    # celular conectado por USB
 flutter build apk --release                    # gera o APK Android
 ```
+
+Testes unitários (34): leitura dos formatos de posição, BLoC de telemetria, cerca virtual, alerta de ausência de dados, `MonitoringBloc`, mensagens e link do WhatsApp, registro de mapas e configurações.
+
+> Em redes com inspeção de HTTPS (certificado corporativo), o Gradle pode falhar com `PKIX path building failed`. Rode o build usando os certificados do Windows: `JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStoreType=Windows-ROOT`.
 
 ---
 
@@ -544,7 +656,7 @@ As credenciais **não ficam no repositório**. Cada parte tem um modelo versiona
 #define MQTT_PASSWORD  "<senha>"
 ```
 
-No aplicativo, o usuário inicial do campo "Usuário" é `rastreador` e o tópico inicial é `rastreador`. Host e senha vêm de `secrets.dart`. Todos os campos podem ser alterados na tela de configuração, mas **não ficam salvos** após fechar o aplicativo.
+No aplicativo, endereço, usuário e senha iniciais vêm de `secrets.dart`, e o tópico inicial é `rastreador`. Endereço, usuário, tópico, raio, telefone e serviço de mapa alterados na tela de configuração **ficam salvos no aparelho** (`shared_preferences`). A **senha nunca é gravada**: vem sempre de `secrets.dart` e, se alterada na tela, vale só até o aplicativo ser fechado.
 
 ---
 
@@ -563,7 +675,7 @@ No aplicativo, o usuário inicial do campo "Usuário" é `rastreador` e o tópic
 2. No monitor serial (opcional), confirme as etapas `Conexão 4G ativa em <operadora>` (ou `Wi-Fi conectado`), `MQTT(S) conectado ao HiveMQ Cloud` e, depois, `GPS com coordenadas válidas`.
 3. Abra o aplicativo e toque na engrenagem.
 4. Confira endereço, usuário, senha e tópico; informe o **raio** em metros e o **telefone de notificação** com DDI.
-5. Toque em **CONECTAR SISTEMA**. O estado muda para **ONLINE** e aparece "Inscrito no tópico: rastreador".
+5. Toque em **CONECTAR SISTEMA**. O estado muda para **ONLINE** e aparece "Conectado ao broker; tópico rastreador". Os valores ficam salvos para as próximas aberturas.
 6. Aguarde a primeira posição. Ela vira o centro da cerca; para mudar o centro, posicione o dispositivo e toque em **USAR POSIÇÃO ATUAL COMO CENTRO**.
 7. Mantenha o aplicativo aberto: ao sair da área ou ao ficar 60 s sem dados, o WhatsApp abre com o alerta pronto para envio.
 
@@ -594,6 +706,7 @@ O ponto aparece no mapa do aplicativo. Publicar em seguida uma coordenada distan
 | App em **OFFLINE** após conectar | dados de conexão errados ou sem internet | confira endereço, usuário e senha; veja a mensagem exibida na parte inferior da tela |
 | App não recebe posições | tópico diferente do publicado | use `rastreador` no campo "Tópico de Escuta" |
 | WhatsApp não abre | telefone vazio ou sem DDI | informe o número completo, ex.: `5581999999999` |
+| Mapa volta para o OpenStreetMap | serviço escolhido sem chave configurada | informe a chave do serviço em `secrets.dart` e no provedor (seção 6.8) |
 
 Comandos AT úteis para diagnóstico manual estão em `dispositivo/rastreador/readme.md`.
 
@@ -603,12 +716,13 @@ Comandos AT úteis para diagnóstico manual estão em `dispositivo/rastreador/re
 
 - **Alertas dependem do aplicativo aberto:** não há serviço em segundo plano nem notificação push; o WhatsApp é aberto com a mensagem pronta e o envio é confirmado pelo usuário.
 - **Sem alerta por SMS** e **sem sensor de violação** dedicado: a violação é inferida pela ausência de dados (60 s).
-- **Configuração não persistente:** os campos do aplicativo voltam aos valores iniciais ao reabrir.
 - **Um dispositivo por vez:** o aplicativo acompanha um tópico; não há histórico de trajetos.
 - **Alerta de ausência de dados x cadência do dispositivo:** o limite de 60 s do aplicativo é próximo do intervalo de publicação (~60 s + tempo de fix), o que pode gerar alertas falsos quando o fix demora.
 - **Energia:** o firmware não mede a bateria nem usa modos de economia; o GNSS é religado a cada ciclo.
 - **Saídas legadas:** os comandos `ligarMotor`/`ligarLed` (GPIO 17 e 33) são herança de um projeto anterior e não têm função no rastreador.
-- **Identidade do aplicativo:** nome interno "Submarine Command" e pacote `com.example.app` ainda não foram personalizados.
+- **Identidade do aplicativo:** o pacote Android ainda é `com.example.app`.
+- **O dispositivo assina o mesmo tópico em que publica:** as próprias posições (e as de teste) chegam a ele como "comandos" e são respondidas com ACK `ignored` em `rastreador/ack`; isso não afeta o funcionamento, mas gera tráfego extra.
+- **Broker:** o plano **HiveMQ Cloud Serverless** usado no protótipo será **desativado pela HiveMQ em 31/12/2026**; é preciso migrar para outro broker MQTT e atualizar `secrets.h` e `secrets.dart`.
 
 ---
 
@@ -618,14 +732,22 @@ Comandos AT úteis para diagnóstico manual estão em `dispositivo/rastreador/re
 2. Alerta por SMS e sensor dedicado de violação do dispositivo.
 3. Leitura de bateria (`BOARD_BAT_ADC_PIN` na T-A7670) e modo de economia de energia, para testes de autonomia.
 4. Invólucro impresso em 3D e replicação do protótipo nas placas T-A7670SA.
-5. Aplicativo com vários animais, histórico de trajetos, configurações salvas e notificações em segundo plano.
-6. Testes em campo com produtores da região.
+5. Aplicativo com vários animais, histórico de trajetos e notificações em segundo plano.
+6. Migração do broker MQTT (fim do HiveMQ Cloud Serverless em 31/12/2026).
+7. Testes em campo com produtores da região.
 
 ---
 
 ## 12. Manutenção desta documentação
 
 Este README e o [Manual do Usuário](MANUAL_DO_USUARIO.md) descrevem o código **exatamente como está publicado** neste repositório. Toda alteração no firmware (`dispositivo/`) ou no aplicativo (`aplicativo/`) deve ser acompanhada da atualização das seções correspondentes dos dois documentos – tópicos, formatos de mensagem, pinos, temporizações, telas, comportamento dos alertas e limitações.
+
+### Histórico de versões
+
+| Versão | Data | Mudanças |
+|---|---|---|
+| v1 | 04/2026 | firmware em arquivo único (4G/Wi-Fi, MQTT, GNSS) e aplicativo em tela única |
+| v2 | 12/2026 | firmware em camadas (SOLID/Clean Architecture, `src/`); aplicativo em microfrontends com `flutter_bloc`; mapa agnóstico (`MapProvider`, padrão OpenStreetMap com atribuição); configurações salvas no aparelho; senha mascarada no log do modem; build Android atualizado (Gradle 9.3.1, AGP 9.1.0, Kotlin 2.4.0); 34 testes unitários |
 
 ---
 
