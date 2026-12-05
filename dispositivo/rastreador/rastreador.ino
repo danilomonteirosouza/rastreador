@@ -28,6 +28,7 @@
 #define TINY_GSM_MODEM_A7670
 
 #include "utilities.h"
+#include "secrets.h"  // credenciais locais (ver secrets.example.h)
 #include <TinyGsmClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -53,16 +54,16 @@
 // ------------------------------------------------------------
 // WIFI FALLBACK
 // ------------------------------------------------------------
-const char* ssid = "SEU_WIFI";
-const char* password = "SUA_SENHA_WIFI";
+const char* ssid = WIFI_SSID;
+const char* password = WIFI_PASSWORD;
 
 // ------------------------------------------------------------
 // MQTT / HIVE MQ CLOUD
 // ------------------------------------------------------------
-const char* mqtt_server = "SEU_CLUSTER.s2.eu.hivemq.cloud";
+const char* mqtt_server = MQTT_SERVER;
 const int   mqtt_server_port = 8883;
-const char* hiveIOTUser = "rastreador";
-const char* hiveIOTPassword = "SUA_SENHA_MQTT";
+const char* hiveIOTUser = MQTT_USER;
+const char* hiveIOTPassword = MQTT_PASSWORD;
 
 const char* topicBasicSensors = "rastreador";
 const char* topicNameStablishConnection = "firstAttemptConnection";

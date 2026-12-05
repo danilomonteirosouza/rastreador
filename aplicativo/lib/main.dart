@@ -10,6 +10,8 @@ import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'secrets.dart'; // credenciais locais (ver secrets.example.dart)
+
 void main() {
   runApp(const SubmarineApp());
 }
@@ -45,13 +47,13 @@ class MainCommandCenter extends StatefulWidget {
 
 class _MainCommandCenterState extends State<MainCommandCenter> {
   final TextEditingController _urlController = TextEditingController(
-    text: 'SEU_CLUSTER.s2.eu.hivemq.cloud',
+    text: kMqttHost,
   );
   final TextEditingController _userController = TextEditingController(
     text: 'rastreador',
   );
   final TextEditingController _passController = TextEditingController(
-    text: 'SUA_SENHA_MQTT',
+    text: kMqttPassword,
   );
   final TextEditingController _topicController = TextEditingController(
     text: 'rastreador',
@@ -61,9 +63,9 @@ class _MainCommandCenterState extends State<MainCommandCenter> {
   );
   final TextEditingController _phoneController = TextEditingController();
 
-  String _savedHost = 'SEU_CLUSTER.s2.eu.hivemq.cloud';
+  String _savedHost = kMqttHost;
   String _savedUser = 'rastreador';
-  String _savedPass = 'SUA_SENHA_MQTT';
+  String _savedPass = kMqttPassword;
   String _savedTopic = 'rastreador';
   String _savedRadius = '500';
   String _savedPhone = '';
