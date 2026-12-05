@@ -1,4 +1,5 @@
 import 'package:bovitrace_alerts/bovitrace_alerts.dart';
+import 'package:bovitrace_auth/bovitrace_auth.dart';
 import 'package:bovitrace_core/bovitrace_core.dart';
 import 'package:bovitrace_map_kit/bovitrace_map_kit.dart';
 import 'package:bovitrace_monitoring/bovitrace_monitoring.dart';
@@ -19,6 +20,7 @@ class AppDependencies {
     required this.telemetryRepository,
     required this.mapRegistry,
     required this.sendTrackerAlert,
+    required this.authRepository,
   });
 
   final Logger logger;
@@ -27,6 +29,7 @@ class AppDependencies {
   final TelemetryRepository telemetryRepository;
   final MapProviderRegistry mapRegistry;
   final SendTrackerAlert sendTrackerAlert;
+  final AuthRepository authRepository;
 
   /// Tópico padrão publicado pelo firmware.
   static const String defaultTopic = 'rastreador';
@@ -62,6 +65,12 @@ class AppDependencies {
       ),
       mapRegistry: mapRegistry,
       sendTrackerAlert: const SendTrackerAlert(channel: WhatsAppAlertChannel(), logger: logger),
+      // Contas e sessão em SQLite no aparelho; senhas com PBKDF2-SHA256.
+      authRepository: LocalAuthRepository(
+        dataSource: SqfliteAuthDataSource(),
+        hasher: const Pbkdf2PasswordHasher(),
+        logger: logger,
+      ),
     );
   }
 }

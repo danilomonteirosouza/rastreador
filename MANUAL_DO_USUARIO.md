@@ -151,7 +151,7 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
    flutter build apk --release
    ```
 3. O instalador fica em `aplicativo/build/app/outputs/flutter-apk/app-release.apk`.
-4. Copie o APK para o celular Android e instale. Será necessário permitir "instalar apps de fontes desconhecidas".
+4. Copie o APK para o celular Android e instale. Será necessário permitir "instalar apps de fontes desconhecidas". O aplicativo aparece como **BoviTrace**.
 5. Para testar com o celular conectado ao computador por USB, use `flutter run`.
 6. (Opcional) Rode os testes automáticos de cada módulo, por exemplo `cd packages/monitoring` e `flutter test` (veja o README, seção 6.9).
 
@@ -159,51 +159,54 @@ Abra `dispositivo/rastreador/utilities.h` e deixe **apenas uma** placa sem comen
 
 ## 7. Uso no dia a dia
 
-### 7.1 Ligar e conectar
+### 7.1 Entrar e conectar
 
 1. Ligue o dispositivo em **área aberta** (o GPS precisa de céu visível). A primeira posição pode levar alguns minutos.
-2. Abra o aplicativo e toque na **engrenagem** (canto superior direito).
-3. Confira **Endereço do broker MQTT**, **Usuário**, **Senha** e **Tópico de Escuta** (`rastreador`).
-4. Preencha:
-   - **Raio de atuação (metros)** – tamanho da área permitida (ex.: `500`);
-   - **Telefone de notificação (com DDI)** – número que receberá o alerta, só com números (ex.: `5581999999999`).
-5. Se quiser, escolha o **Serviço de mapa** (padrão: OpenStreetMap).
-6. Toque em **CONECTAR SISTEMA**. O indicador muda para **ONLINE** e a engrenagem fica verde.
+2. Abra o **BoviTrace**. Depois da abertura animada:
+   - **primeira vez:** toque em **Criar conta**, preencha nome, e-mail e senha (8 caracteres ou mais, com letras e números) e confirme. Uma animação confirma a criação;
+   - **próximas vezes:** a conta fica lembrada e o aplicativo abre direto no mapa. Se você saiu da conta, entre com e-mail e senha.
+3. Toque no ícone de **configurações** (canto superior direito) e confira, em **Conexão**, o **endereço do broker**, o **usuário**, a **senha** e o **tópico** (`rastreador`).
+4. Em **Cerca virtual**, ajuste o **raio** no controle deslizante (50 m a 5 km). Em **Alertas**, informe o **telefone** que receberá o alerta, só com números (ex.: `5581999999999`). Em **Mapa**, escolha o serviço (padrão: OpenStreetMap). Esses valores são salvos na hora.
+5. Toque em **CONECTAR**. O botão mostra o carregamento e fica bloqueado até terminar; o estado muda para **ONLINE** (ponto verde pulsando). Enquanto estiver conectado, só é possível **DESCONECTAR**: para trocar os dados do broker, desconecte antes.
+
+> Também é possível conectar pelo botão **Conectar** do cartão "Sem conexão", no painel da tela inicial.
 
 ### 7.2 Definir a área (cerca virtual)
 
 - A **primeira posição recebida** vira o centro da área automaticamente (marcador amarelo e círculo no mapa).
-- Para mudar o centro: leve o dispositivo ao ponto desejado, espere a posição atualizar e toque em **USAR POSIÇÃO ATUAL COMO CENTRO**.
-- Para mudar o tamanho: altere o **Raio** e toque em **RECONECTAR SISTEMA**.
+- Para mudar o centro: leve o dispositivo ao ponto desejado, espere a posição atualizar e toque no botão da **bandeira** (sobre o mapa) ou em **Usar posição atual como centro** (Configurações → Cerca virtual).
+- Para mudar o tamanho: ajuste o **Raio** em Configurações → Cerca virtual (vale na hora, sem reconectar).
 
 ### 7.3 Acompanhar
 
 | Na tela | Significado |
 |---|---|
-| **ONLINE / OFFLINE** | conexão do aplicativo com o servidor |
-| Marcador ciano | posição atual do dispositivo |
-| Marcador amarelo e círculo | centro e limite da área |
-| LATITUDE / LONGITUDE | última posição recebida |
-| MENSAGEM BRUTA | último dado recebido do servidor |
+| **ONLINE / CONECTANDO / OFFLINE** (barra superior) | conexão do aplicativo com o servidor |
+| Ponto com ondas no mapa | posição atual do dispositivo; fica **vermelho** quando sai da área |
+| Círculo e marcador violeta | limite e centro da área; a borda fica vermelha com o animal fora |
+| Botão da **mira** | centraliza o mapa no dispositivo |
+| Botão da **bandeira** | usa a posição atual como centro da área |
+| Painel inferior (arraste para cima) | "Atualizado há…", latitude e longitude, situação da cerca (dentro/fora, distância e raio) e o último dado recebido |
 | Ícone (i) no canto do mapa | créditos do serviço de mapa (ex.: © OpenStreetMap contributors) |
 
 ### 7.4 Alertas
 
 - **Saída da área:** o WhatsApp abre com a mensagem "ALERTA: ... saiu da área de atuação", com a posição e a distância. Toque em **Enviar**.
 - **Sem dados por 60 s:** o WhatsApp abre com "ALERTA: ... está desconectado" e a última posição conhecida.
+- No próprio aplicativo, um **aviso animado** aparece no topo (com vibração) e some em alguns segundos; quando o animal volta, aparece "De volta à área".
 - Cada alerta é enviado **uma vez**. O de área é rearmado quando o animal volta; o de desconexão, quando chega nova posição.
 
 > **Importante:** os alertas só são gerados com o **aplicativo aberto** e conectado. Mantenha a tela do aplicativo ativa durante o monitoramento.
 
 ### 7.5 Desligar
 
-1. No aplicativo, engrenagem → **DESCONECTAR**.
+1. No aplicativo, Configurações → **DESCONECTAR**. Para trocar de usuário, use **Sair da conta** (seção Conta).
 2. Desligue o dispositivo (ou retire a bateria) e guarde-o em local seco.
 
 ### 7.6 Observações
 
-- As configurações (endereço, usuário, tópico, raio, telefone e mapa) **ficam salvas no celular**. A **senha não é salva**: ela vem do `secrets.dart` usado para gerar o aplicativo.
-- Use **um celular por usuário MQTT**. Dois celulares com o mesmo usuário derrubam a conexão um do outro.
+- As configurações (endereço, usuário, tópico, raio, telefone e mapa) **ficam salvas no celular**. A **senha do broker não é salva**: ela vem do `secrets.dart` usado para gerar o aplicativo.
+- A **conta do aplicativo** (login) fica só neste celular e não tem recuperação de senha. Guarde a senha.
 
 ---
 
@@ -274,6 +277,8 @@ Para montar novas unidades ou levar o projeto a outra escola:
 | Posições não chegam ao aplicativo | o "Tópico de Escuta" deve ser igual ao do dispositivo (`rastreador`) |
 | O WhatsApp não abre no alerta | preencha o telefone com DDI e DDD, só números |
 | O mapa escolhido não aparece | o serviço exige chave; sem ela, o aplicativo usa o OpenStreetMap |
+| O botão **CONECTAR** não responde | o aplicativo já está conectando ou conectado; para mudar o broker, toque em **DESCONECTAR** antes |
+| Esqueci a senha da conta | limpe os dados do aplicativo nas configurações do Android e crie uma nova conta |
 | Alerta de "desconectado" sem motivo aparente | o GPS demorou a obter posição naquele ciclo; observe se a posição volta no ciclo seguinte |
 
 Mais detalhes no [README técnico](README.md), seção 9.

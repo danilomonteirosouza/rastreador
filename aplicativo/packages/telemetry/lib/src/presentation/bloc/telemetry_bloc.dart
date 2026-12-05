@@ -128,11 +128,19 @@ class TelemetryBloc extends Bloc<TelemetryEvent, TelemetryState> {
   late final List<StreamSubscription<Object?>> _subscriptions;
   bool _userDisconnect = false;
 
+  /// Conexão em andamento: novos pedidos e oscilações de estado são ignorados.
+  bool _connecting = false;
+
   Future<void> _onConnect(TelemetryConnectRequested event, Emitter<TelemetryState> emit) async {
+    // Já conectado ou conectando: só é permitido desconectar.
+    if (_connecting || state.status.isConnected) return;
+    _connecting = true;
     _userDisconnect = true; // a desconexão prévia faz parte da reconexão
     emit(state.copyWith(topic: event.config.topic, status: ConnectionStatus.connecting));
     final result = await _connect(event.config);
     _userDisconnect = false;
+    _connecting = false;
+    if (isClosed) return;
     switch (result) {
       case Success():
         emit(state.copyWith(
@@ -152,7 +160,7 @@ class TelemetryBloc extends Bloc<TelemetryEvent, TelemetryState> {
   }
 
   void _onStatus(_StatusChanged event, Emitter<TelemetryState> emit) {
-    if (event.status == state.status) return;
+    if (_connecting || event.status == state.status) return;
     final lostUnexpectedly = state.status.isConnected &&
         event.status == ConnectionStatus.disconnected &&
         !_userDisconnect;

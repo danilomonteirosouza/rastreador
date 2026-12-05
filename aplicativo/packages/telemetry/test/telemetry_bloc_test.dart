@@ -36,6 +36,8 @@ class _FakeRepository implements TelemetryRepository {
 }
 
 void main() {
+  slowConnectTests();
+  connectedGuardTests();
   const config = BrokerConfig(host: 'broker', username: 'u', password: 'p', topic: 'rastreador');
 
   blocTest<TelemetryBloc, TelemetryState>(
@@ -79,6 +81,52 @@ void main() {
     expect(bloc.state.lastPosition, const GeoPoint(-7.5, -35));
     expect(bloc.state.lastPositionAt, at);
     expect(bloc.state.lastRaw, 'texto livre');
+    await bloc.close();
+  });
+}
+
+class _SlowRepository extends _FakeRepository {
+  int connects = 0;
+
+  @override
+  Future<Result<void>> connect(BrokerConfig config) async {
+    connects++;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    return const Success(null);
+  }
+}
+
+void slowConnectTests() {
+  test('toques repetidos em conectar abrem uma única conexão', () async {
+    final repo = _SlowRepository();
+    final bloc = TelemetryBloc(repository: repo);
+    const config = BrokerConfig(host: 'broker', username: 'u', password: 'p', topic: 'rastreador');
+    bloc
+      ..add(const TelemetryConnectRequested(config))
+      ..add(const TelemetryConnectRequested(config))
+      ..add(const TelemetryConnectRequested(config));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(repo.connects, 1);
+    expect(bloc.state.status, ConnectionStatus.connected);
+    await bloc.close();
+  });
+}
+
+void connectedGuardTests() {
+  test('conectado: novo pedido de conexão é ignorado; desconectar libera', () async {
+    final repo = _SlowRepository();
+    final bloc = TelemetryBloc(repository: repo);
+    const config = BrokerConfig(host: 'broker', username: 'u', password: 'p', topic: 'rastreador');
+    bloc.add(const TelemetryConnectRequested(config));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    bloc.add(const TelemetryConnectRequested(config));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(repo.connects, 1);
+    bloc.add(const TelemetryDisconnectRequested());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    bloc.add(const TelemetryConnectRequested(config));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(repo.connects, 2);
     await bloc.close();
   });
 }

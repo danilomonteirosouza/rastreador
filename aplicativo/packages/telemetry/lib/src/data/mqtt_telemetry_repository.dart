@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:bovitrace_core/bovitrace_core.dart';
 import 'package:mqtt_client/mqtt_client.dart';
@@ -40,7 +41,20 @@ class MqttTelemetryRepository implements TelemetryRepository {
   MqttServerClient? _client;
   StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? _updates;
   ConnectionStatus _status = ConnectionStatus.disconnected;
-  bool _disconnectRequested = false;
+
+  /// Geração da conexão: cada connect()/disconnect() a incrementa. Uma
+  /// conexão que termina depois de substituída é descartada, e eventos de
+  /// clientes antigos são ignorados (evita derrubar a conexão nova).
+  int _generation = 0;
+
+  /// Sufixo do Client ID, fixo durante a execução do aplicativo: dois
+  /// aparelhos com o mesmo usuário não derrubam mais um ao outro.
+  final String _clientSuffix = _randomSuffix();
+
+  static String _randomSuffix() {
+    final rnd = Random.secure();
+    return List.generate(4, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
 
   @override
   Stream<ConnectionStatus> get status => _statusController.stream;
@@ -59,30 +73,35 @@ class MqttTelemetryRepository implements TelemetryRepository {
 
   @override
   Future<Result<void>> connect(BrokerConfig config) async {
-    await disconnect();
-    _disconnectRequested = false;
-    _logger.info('Conectando ao broker: $config');
+    final generation = ++_generation;
+    await _teardown();
+    final clientId = '${config.clientId}-app-$_clientSuffix';
+    _logger.info('Conectando ao broker: $config (Client ID $clientId)');
     _setStatus(ConnectionStatus.connecting);
 
-    final client = _clientFactory(config.host, config.clientId, config.port)
+    final client = _clientFactory(config.host, clientId, config.port)
       ..secure = true
       ..securityContext = SecurityContext.defaultContext
       ..keepAlivePeriod = config.keepAliveSeconds
       ..connectTimeoutPeriod = config.connectTimeout.inMilliseconds
-      ..onDisconnected = _onDisconnected;
+      ..onDisconnected = (() => _onDisconnected(generation));
     client.logging(on: false);
     client.onConnected = () => _logger.info('Evento MQTT: conectado');
     client.onSubscribed = (topic) => _logger.info('Assinatura confirmada: $topic');
     client.pongCallback = () => _logger.info('PONG recebido do broker');
     _client = client;
 
+    bool superseded() => generation != _generation;
+
     try {
       await client.connect(config.username, config.password);
     } on Exception catch (e, s) {
+      if (superseded()) return _discard(client);
       _logger.error('Falha ao conectar no broker', e, s);
       await disconnect();
       return Failure('Erro de conexão: $e', e);
     }
+    if (superseded()) return _discard(client);
 
     final state = client.connectionStatus?.state;
     if (state != MqttConnectionState.connected) {
@@ -101,6 +120,15 @@ class MqttTelemetryRepository implements TelemetryRepository {
     );
     _setStatus(ConnectionStatus.connected);
     return const Success(null);
+  }
+
+  /// Encerra um cliente cuja conexão foi substituída ou cancelada.
+  Result<void> _discard(MqttServerClient client) {
+    _logger.warn('Conexão anterior descartada (substituída ou cancelada)');
+    try {
+      client.disconnect();
+    } catch (_) {}
+    return const Failure('Conexão cancelada');
   }
 
   void _onMessages(List<MqttReceivedMessage<MqttMessage>> batch) {
@@ -122,14 +150,20 @@ class MqttTelemetryRepository implements TelemetryRepository {
     }
   }
 
-  void _onDisconnected() {
-    _logger.warn('Evento MQTT: desconectado${_disconnectRequested ? '' : ' (inesperado)'}');
+  void _onDisconnected(int generation) {
+    if (generation != _generation) return; // cliente antigo: ignora
+    _logger.warn('Evento MQTT: desconectado pelo broker ou pela rede');
     _setStatus(ConnectionStatus.disconnected);
   }
 
   @override
   Future<void> disconnect() async {
-    _disconnectRequested = true;
+    _generation++;
+    await _teardown();
+    _setStatus(ConnectionStatus.disconnected);
+  }
+
+  Future<void> _teardown() async {
     await _updates?.cancel();
     _updates = null;
     final client = _client;
@@ -141,7 +175,6 @@ class MqttTelemetryRepository implements TelemetryRepository {
         _logger.error('Erro ao desconectar', e);
       }
     }
-    _setStatus(ConnectionStatus.disconnected);
   }
 
   @override

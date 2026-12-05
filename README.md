@@ -34,7 +34,7 @@ O BoviTrace é composto por três camadas:
 |---|---|---|
 | **Dispositivo** | ESP32 + modem SIMCom A7670E (LTE Cat-1) com GNSS integrado – placa LilyGO TTGO T-Call A7670E | Obtém a posição por satélite e a publica na internet pela rede 4G ou, na falta dela, por Wi-Fi |
 | **Comunicação** | Broker MQTT **HiveMQ Cloud** (TLS, porta 8883, usuário e senha) | Recebe as posições do dispositivo e as entrega ao aplicativo; transporta comandos e confirmações |
-| **Aplicação** | Aplicativo **Flutter** (Android e iOS) | Mostra o animal no mapa, desenha a cerca virtual e alerta o produtor pelo WhatsApp |
+| **Aplicação** | Aplicativo **Flutter** (Android e iOS) | Login local, mapa com o animal, cerca virtual e alertas (banner animado no app e WhatsApp) |
 
 Fluxo resumido: o dispositivo lê o GNSS a cada ciclo de ~1 minuto → publica `latitude: X, longitude: Y` no tópico `rastreador` → o aplicativo, inscrito no mesmo tópico, atualiza o mapa, calcula a distância até o centro da cerca e, se o animal sair da área ou o dispositivo parar de transmitir por 60 s, abre o WhatsApp com a mensagem de alerta.
 
@@ -61,7 +61,7 @@ flowchart LR
     end
 
     subgraph CEL["Celular do produtor"]
-        APP["Aplicativo Flutter v2<br/>(shell + microfrontends)"]
+        APP["Aplicativo Flutter v3<br/>(shell + microfrontends + design system)"]
         MAPA["Serviço de mapa (MapProvider)<br/>padrão: OpenStreetMap"]
         WA["WhatsApp<br/>(link wa.me)"]
         APP --> MAPA
@@ -135,13 +135,14 @@ rastreador/
 │       ├── secrets.example.h         ← modelo de credenciais (copiar para secrets.h)
 │       └── readme.md                 ← comandos AT básicos de diagnóstico
 └── aplicativo/                       ← projeto Flutter (workspace Dart)
-    ├── pubspec.yaml / pubspec.lock   ← shell do aplicativo e lista do workspace
+    ├── pubspec.yaml / pubspec.lock   ← shell do aplicativo, lista do workspace e splash nativa
+    ├── assets/branding/              ← logotipo da splash nativa
     ├── lib/
     │   ├── main.dart                 ← ponto de entrada
-    │   ├── app/                      ← shell: composição, tema, tela principal
+    │   ├── app/                      ← shell: composição, splash, navegação, tela principal, conta
     │   └── secrets.example.dart      ← modelo de credenciais (copiar para secrets.dart)
-    ├── packages/                     ← microfrontends (seção 6.2)
-    │   ├── core/  map_kit/  telemetry/  monitoring/  alerts/  settings/
+    ├── packages/                     ← microfrontends e design system (seção 6.2)
+    │   ├── core/  ui/  auth/  map_kit/  telemetry/  monitoring/  alerts/  settings/
     └── android/ ios/ web/ windows/ linux/ macos/   ← projetos de plataforma
 ```
 
@@ -479,29 +480,34 @@ Todas as constantes ficam em `src/config/app_config.h` (namespace `cfg`).
 
 ### 6.1 Tecnologias
 
-| Item | Versão |
+| Item | Versão / uso |
 |---|---|
-| Flutter / Dart | Flutter 3.47 (canal stable), Dart 3.11; o projeto é um **workspace Dart** (`workspace:` no `pubspec.yaml`) |
+| Flutter / Dart | Flutter 3.47 (canal stable), Dart 3.13; o projeto é um **workspace Dart** (`workspace:` no `pubspec.yaml`) |
 | Build Android | Gradle 9.3.1, Android Gradle Plugin 9.1.0, Kotlin 2.4.0, Java 17 |
-| `flutter_bloc` | 9.1 – gerência de estado (BLoC/Cubit) |
-| `equatable` | 2.0 – igualdade de entidades e estados |
-| `mqtt_client` | 10.x – cliente MQTT (TLS) |
-| `flutter_map` / `latlong2` | 7.0.2 / 0.9.1 – motor de mapa por blocos (usado pelo provedor padrão) |
-| `shared_preferences` | 2.5 – configurações salvas no aparelho |
-| `url_launcher` | 6.3 – abertura do link do WhatsApp |
+| `flutter_bloc` / `equatable` | gerência de estado (BLoC/Cubit) e igualdade de estados |
+| `mqtt_client` | cliente MQTT (TLS) |
+| `flutter_map` / `latlong2` | motor de mapa por blocos (usado pelo provedor padrão) |
+| `sqflite` / `path` | banco **SQLite** local (contas e sessão) |
+| `crypto` | HMAC-SHA256 para o PBKDF2 das senhas |
+| `shared_preferences` | configurações salvas no aparelho |
+| `lottie` | animações vetoriais (4 animações originais do projeto) |
+| `flutter_animate` / `animations` | motion design: entradas escalonadas, micro-interações, transições Material Motion |
+| `flutter_native_splash` | splash nativa (Android 12+ e anteriores, iOS) |
+| `url_launcher` | abertura do link do WhatsApp |
 | `bloc_test`, `flutter_test`, `test` | testes unitários |
 
-Identificação Android: `applicationId` e `namespace` `com.example.app`; permissão `INTERNET`. Título do aplicativo: **BoviTrace**.
+Identificação: `applicationId`/`namespace` Android `com.example.app`; nome exibido **BoviTrace** (Android e iOS); permissão `INTERNET`.
 
-### 6.2 Arquitetura (v2 – microfrontends + Clean Architecture)
+### 6.2 Arquitetura (microfrontends + Clean Architecture)
 
-O aplicativo é um **shell** que compõe **microfrontends** – pacotes independentes em `aplicativo/packages/`. Cada pacote segue a Clean Architecture (`domain` → `data` → `presentation`) e **nenhum pacote de funcionalidade depende de outro**: todos dependem apenas do `core`. Quem liga um módulo ao outro é o shell (`lib/app/`).
+O aplicativo é um **shell** que compõe **microfrontends** – pacotes independentes em `aplicativo/packages/`. Cada pacote segue a Clean Architecture (`domain` → `data` → `presentation`) e **nenhum pacote de funcionalidade depende de outro**: todos dependem apenas do `core` (tipos e contratos) e do `ui` (design system compartilhado). Quem liga um módulo ao outro é o shell (`lib/app/`).
 
 ```mermaid
 flowchart TB
     subgraph SHELL["lib/ – shell"]
         MAIN["main.dart"]
         DEP["app/dependencies.dart<br/>raiz de composição"]
+        SPL["app/splash_page.dart<br/>splash animada + sessão"]
         HOME["app/home_page.dart<br/>tela e ligação entre módulos"]
     end
     subgraph PKG["packages/ – microfrontends"]
@@ -510,11 +516,15 @@ flowchart TB
         ALE["alerts<br/>mensagens + WhatsApp"]
         SET["settings<br/>configurações salvas"]
         MAP["map_kit<br/>mapa agnóstico"]
+        AUTH["auth<br/>login e cadastro (SQLite)"]
+        UI["ui<br/>design system + Lottie"]
         CORE["core<br/>GeoPoint, TrackerEvent, Result, Logger, Clock"]
     end
-    MAIN --> DEP --> HOME
-    HOME --> TEL & MON & ALE & SET & MAP
-    TEL & MON & ALE & SET & MAP --> CORE
+    MAIN --> DEP --> SPL --> AUTH
+    SPL --> HOME
+    HOME --> TEL & MON & ALE & SET & MAP & AUTH
+    TEL & MON & ALE & SET & MAP & AUTH --> CORE
+    TEL & MON & SET & AUTH --> UI
     TEL -- "posição (TelemetryBloc)" --> HOME
     HOME -- "MonitoringPositionReceived" --> MON
     MON -- "TrackerEvent<br/>(LeftGeofence, TrackerOffline)" --> HOME
@@ -523,11 +533,13 @@ flowchart TB
 
 | Pacote | `domain` | `data` | `presentation` |
 |---|---|---|---|
+| `ui` (`bovitrace_ui`) | tokens (`BoviColors`, `BoviSpace`, `BoviRadius`, `BoviMotion`), tema Material 3 | `assets/lottie/*.json` | `GlassCard`, `AuroraBackground`, `BoviButton`, `BoviTextField`, `StatusPill`, `StatTile`, `SectionHeader`, `BrandMark`, `Pressable`, `BoviLottie`, `BoviRoutes` |
+| `auth` (`bovitrace_auth`) | `User`, `AuthValidators`, `AuthRepository`, `AuthDataSource`, `PasswordHasher`, `RegisterUser`, `LoginUser` | `SqfliteAuthDataSource`, `Pbkdf2PasswordHasher`, `LocalAuthRepository` | `AuthCubit`, `LoginPage`, `RegisterPage` |
 | `core` (`bovitrace_core`) | `GeoPoint`, `GeoMath` (haversine), `TrackerEvent` (`LeftGeofence`, `ReturnedToGeofence`, `TrackerOffline`), `Result`, `Logger`, `Clock` | – | – |
-| `telemetry` | `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `PositionParser` (estratégias por formato), `TelemetryRepository`, `ConnectToBroker`, `DisconnectFromBroker` | `MqttTelemetryRepository` | `TelemetryBloc`; widgets `TelemetryStatusChip`, `PositionReadout`, `RawMessageLine` |
-| `monitoring` | `Geofence`, `GeofenceMonitor`, `OfflineWatchdog` | – | `MonitoringBloc` (publica `trackerEvents`); widget `GeofenceSummary` |
+| `telemetry` | `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `PositionParser` (estratégias por formato), `TelemetryRepository`, `ConnectToBroker`, `DisconnectFromBroker` | `MqttTelemetryRepository` | `TelemetryBloc`; widgets `TelemetryStatusPill`, `PositionTiles`, `LastUpdateLabel`, `RawMessageLine` |
+| `monitoring` | `Geofence`, `GeofenceMonitor`, `OfflineWatchdog` | – | `MonitoringBloc` (publica `trackerEvents`); widget `GeofenceCard` |
 | `alerts` | `AlertChannel`, `AlertMessageFormatter`, `SendTrackerAlert` | `WhatsAppAlertChannel` | – |
-| `settings` | `AppSettings`, `SettingsRepository` | `SharedPreferencesSettingsRepository` | `SettingsCubit`; `SettingsSheet` |
+| `settings` | `AppSettings`, `SettingsRepository` | `SharedPreferencesSettingsRepository` | `SettingsCubit`; `SettingsPage` |
 | `map_kit` | `MapProvider`, `MapScene`, `MapProviderRegistry` | `TileMapProvider` (classe-base), `OpenStreetMapProvider` | renderização dentro de cada provedor |
 
 Princípios aplicados: **responsabilidade única** (cada classe faz uma coisa), **aberto/fechado** (novos formatos de mensagem, canais de alerta e serviços de mapa entram como novas classes), **inversão de dependência** (BLoCs e casos de uso dependem de interfaces; as implementações são escolhidas só em `dependencies.dart`).
@@ -539,11 +551,16 @@ Princípios aplicados: **responsabilidade única** (cada classe faz uma coisa), 
 | Implementação | `MqttTelemetryRepository` (`MqttServerClient.withPort(host, clientId, 8883)`) |
 | Segurança | `secure = true`, `SecurityContext.defaultContext` (certificados do sistema) |
 | Keepalive / tempo limite | 20 s / 10 s |
-| Client ID | igual ao **usuário** informado na configuração |
+| Client ID | `<usuário>-app-<código aleatório>`, fixo enquanto o aplicativo está aberto (dois celulares com o mesmo usuário não se derrubam) |
 | Assinatura | tópico configurado (padrão `rastreador`), QoS 0 |
 | Formatos aceitos | `CompositePositionParser`: `latitude: X, longitude: Y` → JSON `{"lat":X,"lng":Y}` → `X, Y` (seção 4.3); coordenadas fora de ±90/±180 são descartadas |
 
-> Como o Client ID é o nome de usuário, dois celulares conectados ao mesmo tempo com o mesmo usuário derrubam a sessão um do outro.
+**Regras de conexão (v3):**
+
+- **Conectando:** o botão mostra carregamento ("CONECTANDO") e fica bloqueado; novos pedidos são ignorados (`TelemetryBloc`).
+- **Conectado:** conectar fica bloqueado – só é possível **desconectar**; os campos do broker ficam somente leitura. Para trocar de broker, desconecte, altere e conecte de novo.
+- **Conexões substituídas:** cada conexão tem um número de geração; uma tentativa antiga que termina depois de substituída é encerrada sozinha e eventos de clientes antigos são ignorados (evita a derrubada da sessão nova por Client ID repetido).
+- O aplicativo **não conecta sozinho** ao abrir: use **Conectar** no painel ou nas configurações.
 
 ### 6.4 Cerca virtual (área de atuação)
 
@@ -583,16 +600,32 @@ ALERTA: o tópico rastreador está desconectado.
 Última localização recebida: latitude: ..., longitude: ...
 ```
 
-### 6.7 Interface
+### 6.7 Interface e navegação (v3)
 
-| Área | Conteúdo |
+```mermaid
+flowchart LR
+    NS["Splash nativa<br/>(logotipo)"] --> SP["Splash animada<br/>pino Lottie + marca"]
+    SP -- "sessão lembrada" --> H["Início<br/>(mapa + painel)"]
+    SP -- "sem sessão" --> L["Login"]
+    L -- "Criar conta" --> R["Cadastro"]
+    R -- "sucesso (animação)" --> H
+    L -- "entrar" --> H
+    H -- "⚙" --> C["Configurações"]
+    C -- "Sair da conta" --> L
+```
+
+| Tela | Conteúdo e movimento |
 |---|---|
-| Barra superior | título **CENTRAL DE COMANDO** e engrenagem (verde quando conectado) que abre a configuração |
-| Mapa (3/4 da tela) | serviço escolhido (padrão OpenStreetMap), com a atribuição exigida pelo serviço; ao chegar uma posição, centraliza com zoom 15 |
-| Painel inferior | **ONLINE/OFFLINE**, latitude e longitude (7 casas), raio, centro da área e a última mensagem bruta |
-| Configuração | Endereço do broker MQTT, Usuário, Senha, Tópico de Escuta, Raio (m), Telefone (com DDI), **Serviço de mapa**; botões **USAR POSIÇÃO ATUAL COMO CENTRO**, **CONECTAR/RECONECTAR SISTEMA** e **DESCONECTAR** |
+| Splash nativa | fundo `#07111F` com o pino da marca (Android 12+ e anteriores, iOS) |
+| Splash animada | o pino cai e quica (Lottie), a marca surge com brilho; enquanto isso a sessão é restaurada (mínimo de 2,6 s) |
+| Login | fundo "aurora" animado, pino Lottie, cartão de vidro com e-mail e senha; erro faz o cartão tremer; transição lateral para o cadastro |
+| Cadastro | nome, e-mail, senha com **medidor de força animado** e confirmação; validação por campo; ao concluir, animação Lottie de sucesso |
+| Início | mapa em **tela cheia**; barra de vidro com avatar (iniciais), saudação e estado **ONLINE/CONECTANDO/OFFLINE** (ponto pulsante); botões flutuantes **definir centro** e **centralizar**; **painel deslizante** com "atualizado há…", latitude/longitude, cartão da cerca (dentro/fora, distância, raio) e a última mensagem; convite "Sem conexão" com radar Lottie |
+| Marcador | ondas de radar (Lottie) ao redor do ponto; fica **vermelho** fora da cerca, assim como a borda do círculo |
+| Alertas no app | banner de vidro com o Lottie de alerta, vibração e tremor; some em 8 s ou ao deslizar para cima |
+| Configurações | seções em cartões: **Conexão** (estado, campos, Conectar/Desconectar), **Cerca virtual** (raio por controle deslizante de 50 m a 5 km), **Alertas** (telefone), **Mapa** (serviço) e **Conta** (dados e "Sair") |
 
-O botão de conexão mostra **RECONECTAR SISTEMA** quando algum campo foi alterado. Os valores são **salvos no aparelho** ao conectar ou ao definir o centro (a senha não é salva – ver seção 7); a troca do serviço de mapa vale na hora.
+Raio, telefone e serviço de mapa são **salvos na hora**; os dados do broker são salvos ao conectar. A senha do broker não é salva (seção 7).
 
 ### 6.8 Mapa agnóstico (vários serviços, inclusive pagos)
 
@@ -627,14 +660,47 @@ cp lib/secrets.example.dart lib/secrets.dart   # e preencha (seção 7)
 flutter pub get                                # resolve o workspace inteiro
 flutter analyze                                # análise estática (sem avisos)
 (cd packages/core && dart test)                # testes de cada pacote
-(cd packages/telemetry && flutter test)        # idem: monitoring, alerts, map_kit, settings
+(cd packages/telemetry && flutter test)        # idem: ui, auth, monitoring, alerts, map_kit, settings
 flutter run                                    # celular conectado por USB
 flutter build apk --release                    # gera o APK Android
 ```
 
-Testes unitários (34): leitura dos formatos de posição, BLoC de telemetria, cerca virtual, alerta de ausência de dados, `MonitoringBloc`, mensagens e link do WhatsApp, registro de mapas e configurações.
+Testes unitários (50): formatos de posição, BLoC de telemetria (inclusive toques repetidos em conectar e bloqueio quando conectado), cerca virtual, alerta de ausência de dados, `MonitoringBloc`, mensagens e link do WhatsApp, registro de mapas, configurações, validações e PBKDF2 (vetores de referência), cadastro/login/sessão/logout e a leitura das 4 animações Lottie.
 
 > Em redes com inspeção de HTTPS (certificado corporativo), o Gradle pode falhar com `PKIX path building failed`. Rode o build usando os certificados do Windows: `JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStoreType=Windows-ROOT`.
+
+Para regenerar a splash nativa após trocar o logotipo em `assets/branding/`: `dart run flutter_native_splash:create`.
+
+### 6.10 Design system e motion design
+
+O pacote `ui` concentra a identidade visual, compartilhada por todos os microfrontends:
+
+| Elemento | Definição |
+|---|---|
+| Cores | fundo `#07111F`, superfícies `#0E1B2E`/`#15253D`, menta `#64FFDA` (marca), violeta `#7C83FF`, sucesso `#3DDC97`, atenção `#FFC857`, perigo `#FF5C7A`; gradiente da marca menta → violeta |
+| Forma | raios de 12/18/24/32; vidro (desfoque + translucidez + borda clara); grade de 4 pt |
+| Tipografia | Material 3 com pesos 600–900 e números tabulares nos indicadores |
+| Movimento | tempos de 160/320/600 ms; curva "emphasized" (0.2, 0, 0, 1) para entradas; escalonamento de 70 ms |
+| Transições | Material Motion: *fade through* (splash → login → início), *shared axis* horizontal (login ⇄ cadastro) e vertical (início → configurações) |
+| Micro-interações | botões encolhem ao toque e vibram de leve (`Pressable`); campos brilham no foco; valores trocam com deslize; ponto de estado pulsa |
+
+Animações Lottie **originais** (`packages/ui/assets/lottie/`, geradas por código, sem arquivos de terceiros):
+
+| Arquivo | Uso |
+|---|---|
+| `pin.json` | pino que cai, quica e flutua – marca do app (splash e login) |
+| `radar.json` | ondas concêntricas – marcador do rastreador e convite de conexão |
+| `success.json` | círculo desenhado + check – cadastro concluído e retorno à cerca |
+| `alert.json` | anel pulsante com exclamação – banner de alerta |
+
+### 6.11 Contas e autenticação local (SQLite)
+
+- **Onde:** banco `bovitrace.db` (SQLite, `sqflite`) na pasta de dados do aplicativo; nada é enviado para servidores.
+- **Tabelas:** `users(id, name, email UNIQUE, password_hash, salt, created_at)` e `session(id = 1, user_id, started_at)` (sessão lembrada).
+- **Senhas:** nunca guardadas em texto; **PBKDF2-HMAC-SHA256** com 60.000 iterações, sal aleatório de 16 bytes e comparação em tempo constante; o cálculo roda em outro *isolate* para não travar a tela.
+- **Regras:** nome com 3+ letras; e-mail válido e único (gravado em minúsculas); senha com 8+ caracteres combinando letras e números.
+- **Login:** a mesma mensagem ("E-mail ou senha incorretos") para e-mail inexistente e senha errada.
+- **Sessão:** lembrada até "Sair da conta"; a splash a restaura e abre direto o início.
 
 ---
 
@@ -658,6 +724,8 @@ As credenciais **não ficam no repositório**. Cada parte tem um modelo versiona
 
 No aplicativo, endereço, usuário e senha iniciais vêm de `secrets.dart`, e o tópico inicial é `rastreador`. Endereço, usuário, tópico, raio, telefone e serviço de mapa alterados na tela de configuração **ficam salvos no aparelho** (`shared_preferences`). A **senha nunca é gravada**: vem sempre de `secrets.dart` e, se alterada na tela, vale só até o aplicativo ser fechado.
 
+As **contas de usuário** do aplicativo (login) são locais de cada aparelho, guardadas em SQLite com a senha protegida por PBKDF2 (seção 6.11); elas não têm relação com o usuário do broker MQTT.
+
 ---
 
 ## 8. Manual de operação
@@ -673,9 +741,9 @@ No aplicativo, endereço, usuário e senha iniciais vêm de `secrets.dart`, e o 
 
 1. Ligue o dispositivo em local com vista do céu (o primeiro fix pode levar alguns minutos).
 2. No monitor serial (opcional), confirme as etapas `Conexão 4G ativa em <operadora>` (ou `Wi-Fi conectado`), `MQTT(S) conectado ao HiveMQ Cloud` e, depois, `GPS com coordenadas válidas`.
-3. Abra o aplicativo e toque na engrenagem.
-4. Confira endereço, usuário, senha e tópico; informe o **raio** em metros e o **telefone de notificação** com DDI.
-5. Toque em **CONECTAR SISTEMA**. O estado muda para **ONLINE** e aparece "Conectado ao broker; tópico rastreador". Os valores ficam salvos para as próximas aberturas.
+3. Abra o aplicativo; na primeira vez, toque em **Criar conta** (nas próximas, a sessão é lembrada).
+4. Em **Configurações** (ícone no canto superior direito), confira o broker e o tópico, ajuste o **raio** e informe o **telefone** com DDI.
+5. Toque em **CONECTAR**. O botão mostra o carregamento e o estado muda para **ONLINE**. Os valores ficam salvos para as próximas aberturas.
 6. Aguarde a primeira posição. Ela vira o centro da cerca; para mudar o centro, posicione o dispositivo e toque em **USAR POSIÇÃO ATUAL COMO CENTRO**.
 7. Mantenha o aplicativo aberto: ao sair da área ou ao ficar 60 s sem dados, o WhatsApp abre com o alerta pronto para envio.
 
@@ -707,6 +775,8 @@ O ponto aparece no mapa do aplicativo. Publicar em seguida uma coordenada distan
 | App não recebe posições | tópico diferente do publicado | use `rastreador` no campo "Tópico de Escuta" |
 | WhatsApp não abre | telefone vazio ou sem DDI | informe o número completo, ex.: `5581999999999` |
 | Mapa volta para o OpenStreetMap | serviço escolhido sem chave configurada | informe a chave do serviço em `secrets.dart` e no provedor (seção 6.8) |
+| Botão **CONECTAR** bloqueado | o aplicativo já está conectado ou conectando | aguarde; para trocar o broker, toque em **DESCONECTAR** antes |
+| Esqueceu a senha da conta do app | as contas são locais e não há recuperação | limpe os dados do aplicativo (Configurações do Android → Apps → BoviTrace → Armazenamento) e crie outra conta |
 
 Comandos AT úteis para diagnóstico manual estão em `dispositivo/rastreador/readme.md`.
 
@@ -721,6 +791,8 @@ Comandos AT úteis para diagnóstico manual estão em `dispositivo/rastreador/re
 - **Energia:** o firmware não mede a bateria nem usa modos de economia; o GNSS é religado a cada ciclo.
 - **Saídas legadas:** os comandos `ligarMotor`/`ligarLed` (GPIO 17 e 33) são herança de um projeto anterior e não têm função no rastreador.
 - **Identidade do aplicativo:** o pacote Android ainda é `com.example.app`.
+- **Contas locais:** as contas do aplicativo ficam só no aparelho, sem sincronização nem recuperação de senha.
+- **Conexão manual:** o aplicativo não conecta ao broker automaticamente ao abrir.
 - **O dispositivo assina o mesmo tópico em que publica:** as próprias posições (e as de teste) chegam a ele como "comandos" e são respondidas com ACK `ignored` em `rastreador/ack`; isso não afeta o funcionamento, mas gera tráfego extra.
 - **Broker:** o plano **HiveMQ Cloud Serverless** usado no protótipo será **desativado pela HiveMQ em 31/12/2026**; é preciso migrar para outro broker MQTT e atualizar `secrets.h` e `secrets.dart`.
 
@@ -748,6 +820,7 @@ Este README e o [Manual do Usuário](MANUAL_DO_USUARIO.md) descrevem o código *
 |---|---|---|
 | v1 | 04/2026 | firmware em arquivo único (4G/Wi-Fi, MQTT, GNSS) e aplicativo em tela única |
 | v2 | 12/2026 | firmware em camadas (SOLID/Clean Architecture, `src/`); aplicativo em microfrontends com `flutter_bloc`; mapa agnóstico (`MapProvider`, padrão OpenStreetMap com atribuição); configurações salvas no aparelho; senha mascarada no log do modem; build Android atualizado (Gradle 9.3.1, AGP 9.1.0, Kotlin 2.4.0); 34 testes unitários |
+| v3 | 12/2026 | aplicativo redesenhado com design system próprio (`ui`) e motion design (Lottie originais, Material Motion, micro-interações); splash nativa e animada; login e cadastro locais em SQLite com PBKDF2 (`auth`); mapa em tela cheia com painel deslizante, marcador animado e banner de alertas; configurações em página inteira; conexão com carregamento, bloqueio quando conectado e Client ID único; 50 testes unitários |
 
 ---
 

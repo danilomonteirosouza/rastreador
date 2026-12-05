@@ -1,7 +1,7 @@
 name: app
 description: "BoviTrace – aplicativo de monitoramento de bovinos (shell que compõe os microfrontends)."
 publish_to: 'none'
-version: 2.0.0+2
+version: 3.0.0+3
 
 environment:
   sdk: ^3.11.0
@@ -9,6 +9,8 @@ environment:
 # Workspace Dart: cada microfrontend é um pacote independente em packages/.
 workspace:
   - packages/core
+  - packages/ui
+  - packages/auth
   - packages/map_kit
   - packages/telemetry
   - packages/monitoring
@@ -21,6 +23,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_bloc: ^9.1.1
   bovitrace_core:
+  bovitrace_ui:
+  bovitrace_auth:
   bovitrace_map_kit:
   bovitrace_telemetry:
   bovitrace_monitoring:
@@ -31,6 +35,17 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  flutter_native_splash: ^2.4.6
 
 flutter:
   uses-material-design: true
+
+# Splash nativa (exibida enquanto o Flutter inicia; depois vem a splash animada).
+# Para regenerar: dart run flutter_native_splash:create
+flutter_native_splash:
+  color: "#07111F"
+  image: assets/branding/splash_logo.png
+  android_12:
+    color: "#07111F"
+    image: assets/branding/splash_logo_android12.png
+  web: false
