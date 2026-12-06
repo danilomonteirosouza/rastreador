@@ -1,79 +1,44 @@
-import 'package:app/app/domain/entities/app_settings.dart';
+import 'package:app/app/domain/entities/server_presets.dart';
 import 'package:app/app/presentation/pages/settings/settings_controller.dart';
+import 'package:app/app/presentation/pages/settings/widgets/server_switch_page.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/shared/theme/tokens.dart';
 import 'package:app/app/presentation/shared/widgets/bovi_button.dart';
-import 'package:app/app/presentation/shared/widgets/bovi_text_field.dart';
 import 'package:app/app/presentation/shared/widgets/glass_card.dart';
 import 'package:app/app/presentation/shared/widgets/section_header.dart';
 import 'package:app/app/presentation/shared/widgets/status_pill.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-/// Broker connection: fields, state, connect (only when offline) and disconnect.
-class ConnectionSection extends StatefulWidget {
+/// The MQTT server in use (app and boards), connect/disconnect, and the
+/// guided switch to another server (the boards follow over the air).
+class ConnectionSection extends StatelessWidget {
   const ConnectionSection({super.key});
-
-  @override
-  State<ConnectionSection> createState() => _ConnectionSectionState();
-}
-
-class _ConnectionSectionState extends State<ConnectionSection> {
-  late final AppSettings _initial = context.read<SettingsStore>().state;
-  late final _host = TextEditingController(text: _initial.brokerHost);
-  late final _user = TextEditingController(text: _initial.username);
-  late final _pass = TextEditingController(text: _initial.password);
-  late final _topic = TextEditingController(text: _initial.topic);
-
-  @override
-  void initState() {
-    super.initState();
-    for (final c in [_host, _user, _pass, _topic]) {
-      c.addListener(() => setState(() {}));
-    }
-  }
-
-  @override
-  void dispose() {
-    for (final c in [_host, _user, _pass, _topic]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  bool _changed(AppSettings saved) =>
-      _host.text.trim() != saved.brokerHost ||
-      _user.text.trim() != saved.username ||
-      _pass.text.trim() != saved.password ||
-      _topic.text.trim() != saved.topic;
-
-  void _connect() {
-    FocusScope.of(context).unfocus();
-    final draft = context.read<SettingsStore>().state.copyWith(
-          brokerHost: _host.text.trim(),
-          username: _user.text.trim(),
-          password: _pass.text.trim(),
-          topic: _topic.text.trim(),
-        );
-    context.read<SettingsController>().connect(draft);
-  }
 
   @override
   Widget build(BuildContext context) {
     final link = context.watch<SettingsController>().state;
-    final saved = context.select((SettingsStore s) => s.state);
+    final s = context.select((SettingsStore st) => st.state);
+    final preset = BrokerPreset.byId(s.brokerPresetId);
     final connected = link == BrokerLinkState.online;
     final connecting = link == BrokerLinkState.connecting;
-    final editable = link == BrokerLinkState.offline;
-    final changed = _changed(saved);
+
+    Widget line(IconData icon, String text) => Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(children: [
+            Icon(icon, size: 16, color: BoviColors.textSecondary),
+            const SizedBox(width: 8),
+            Expanded(child: Text(text, style: const TextStyle(color: BoviColors.textSecondary, fontSize: 12.5))),
+          ]),
+        );
 
     return GlassCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SectionHeader(
-            title: 'Conexão',
-            subtitle: 'Broker MQTT que recebe as posições',
+            title: 'Servidor MQTT',
+            subtitle: preset.name,
             icon: Icons.cloud_rounded,
             trailing: switch (link) {
               BrokerLinkState.online => const StatusPill(label: 'ONLINE', color: BoviColors.success),
@@ -81,54 +46,37 @@ class _ConnectionSectionState extends State<ConnectionSection> {
               BrokerLinkState.offline => const StatusPill(label: 'OFFLINE', color: BoviColors.danger, pulsing: false),
             },
           ),
-          const SizedBox(height: BoviSpace.lg),
-          BoviTextField(
-              controller: _host, label: 'Endereço do broker', icon: Icons.dns_rounded, keyboardType: TextInputType.url, enabled: editable),
-          const SizedBox(height: BoviSpace.md),
-          Row(
-            children: [
-              Expanded(child: BoviTextField(controller: _user, label: 'Usuário', icon: Icons.person_rounded, enabled: editable)),
-              const SizedBox(width: BoviSpace.md),
-              Expanded(child: BoviTextField(controller: _topic, label: 'Tópico', icon: Icons.sensors_rounded, enabled: editable)),
-            ],
-          ),
-          const SizedBox(height: BoviSpace.md),
-          BoviTextField(controller: _pass, label: 'Senha do broker', icon: Icons.key_rounded, obscure: true, enabled: editable),
+          const SizedBox(height: BoviSpace.sm),
+          line(Icons.dns_rounded, '${s.brokerHost}:${s.brokerPort}'),
+          line(s.brokerTls ? Icons.lock_rounded : Icons.lock_open_rounded,
+              s.brokerTls ? 'TLS · ${s.brokerCa.isEmpty ? 'autoridades públicas' : 'certificado próprio'}' : 'Sem TLS (rede privada)'),
+          line(Icons.person_rounded, 'Usuário ${s.username} · tópicos ${s.topic}/<placa>/...'),
           const SizedBox(height: BoviSpace.lg),
           BoviButton(
-            label: connected ? 'CONECTADO' : (changed ? 'SALVAR E CONECTAR' : 'CONECTAR'),
-            icon: connected ? Icons.check_circle_rounded : Icons.power_rounded,
+            label: connected ? 'DESCONECTAR' : 'CONECTAR',
+            icon: connected ? Icons.power_off_rounded : Icons.power_rounded,
+            style: connected ? BoviButtonStyle.danger : BoviButtonStyle.gradient,
             loading: connecting,
-            // Blocked while connecting (spinner) and once connected.
-            onPressed: editable ? _connect : (connecting ? () {} : null),
+            onPressed: connecting
+                ? () {}
+                : connected
+                    ? context.read<SettingsController>().disconnect
+                    : () => context.read<SettingsController>().connect(s),
           ),
-          AnimatedSize(
-            duration: BoviMotion.medium,
-            child: connecting || connected
-                ? Padding(
-                    padding: const EdgeInsets.only(top: BoviSpace.sm),
-                    child: Text(
-                      connecting ? 'Conectando ao broker…' : 'Para alterar a conexão, desconecte primeiro.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: connecting ? BoviColors.warning : BoviColors.textSecondary, fontSize: 12.5),
-                    ),
-                  )
-                : const SizedBox(width: double.infinity),
+          const SizedBox(height: BoviSpace.md),
+          BoviButton(
+            label: 'TROCAR DE SERVIDOR',
+            icon: Icons.swap_horiz_rounded,
+            style: BoviButtonStyle.tonal,
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              fullscreenDialog: true,
+              builder: (_) => const ServerSwitchPage(),
+            )),
           ),
-          AnimatedSize(
-            duration: BoviMotion.medium,
-            curve: BoviMotion.emphasized,
-            child: connected
-                ? Padding(
-                    padding: const EdgeInsets.only(top: BoviSpace.md),
-                    child: BoviButton(
-                      label: 'DESCONECTAR',
-                      icon: Icons.power_off_rounded,
-                      style: BoviButtonStyle.danger,
-                      onPressed: context.read<SettingsController>().disconnect,
-                    ),
-                  )
-                : const SizedBox(width: double.infinity),
+          const SizedBox(height: BoviSpace.sm),
+          const Text(
+            'A troca leva junto todas as placas, pelo ar: o app só muda depois que elas confirmarem no servidor novo.',
+            style: TextStyle(color: BoviColors.textMuted, fontSize: 11),
           ),
         ],
       ),

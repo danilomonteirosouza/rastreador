@@ -1,7 +1,7 @@
 name: app
 description: "BoviTrace – cattle tracking app."
 publish_to: 'none'
-version: 3.4.0+6
+version: 4.0.0+7
 
 environment:
   sdk: ^3.11.0
@@ -26,6 +26,7 @@ dependencies:
   sqflite: ^2.4.2
   url_launcher: ^6.3.0
   http: ^1.6.0
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:

@@ -11,6 +11,7 @@
 #include "../../core/logging/logger.h"
 #include "../../core/utils/priority_window.h"
 #include "../entities/geo_position.h"
+#include "../entities/device_topics.h"
 #include "../repositories/i_position_provider.h"
 
 class TrackerService {
@@ -19,7 +20,8 @@ class TrackerService {
   using ReadyCheck = std::function<bool()>;
   using PositionListener = std::function<void(const GeoPosition&)>;
 
-  TrackerService(IPositionProvider& gnss, PriorityWindow& priority, ILogger& log) : gnss_(gnss), priority_(priority), log_(log) {}
+  TrackerService(IPositionProvider& gnss, const DeviceTopics& topics, PriorityWindow& priority, ILogger& log)
+      : gnss_(gnss), topics_(topics), priority_(priority), log_(log) {}
 
   void setPublisher(Publisher publisher) { publish_ = publisher; }
   /// `true` when the system is ready and MQTT is connected.
@@ -39,6 +41,7 @@ class TrackerService {
   void process();
 
   IPositionProvider& gnss_;
+  const DeviceTopics& topics_;
   PriorityWindow& priority_;
   ILogger& log_;
   Publisher publish_;

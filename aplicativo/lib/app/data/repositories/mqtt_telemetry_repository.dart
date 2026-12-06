@@ -8,14 +8,17 @@ import 'package:app/app/core/time/clock.dart';
 import 'package:app/app/data/datasources/remote/mqtt_client_factory.dart';
 import 'package:app/app/domain/entities/broker_config.dart';
 import 'package:app/app/domain/entities/connection_status.dart';
+import 'dart:convert';
+
 import 'package:app/app/domain/entities/device_ack.dart';
-import 'package:app/app/domain/entities/telemetry_message.dart';
+import 'package:app/app/domain/entities/device_message.dart';
+import 'package:app/app/domain/entities/herd.dart';
 import 'package:app/app/domain/repositories/telemetry_repository.dart';
 import 'package:app/app/domain/services/position_parser.dart';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 
-/// MQTT (TLS) implementation of [TelemetryRepository] using `mqtt_client`.
+/// MQTT (TLS by default) implementation of [TelemetryRepository] using `mqtt_client`.
 class MqttTelemetryRepository implements TelemetryRepository {
   MqttTelemetryRepository({
     required PositionParser parser,
@@ -33,9 +36,20 @@ class MqttTelemetryRepository implements TelemetryRepository {
   final MqttClientFactory _clientFactory;
 
   final StreamController<ConnectionStatus> _statusController = StreamController.broadcast();
-  final StreamController<TelemetryMessage> _messageController = StreamController.broadcast();
-  final StreamController<DeviceAck> _ackController = StreamController.broadcast();
-  String _ackTopic = '';
+  final StreamController<DeviceMessage> _deviceController = StreamController.broadcast();
+  final StreamController<RegistryRecord> _registryController = StreamController.broadcast();
+
+  /// Boards followed (`null` = every board, with a wildcard subscription).
+  Set<String>? _followed;
+
+  /// Root of the device topics of the current connection (`<root>/<id>/<channel>`).
+  String _root = '';
+
+  /// Channels every board publishes on.
+  static const channels = ['info', 'status', 'pos', 'ack', 'net', 'ports'];
+
+  /// Folder of the shared register on the broker.
+  static const registryFolder = '_registro';
 
   MqttServerClient? _client;
   StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? _updates;
@@ -59,13 +73,49 @@ class MqttTelemetryRepository implements TelemetryRepository {
   Stream<ConnectionStatus> get status => _statusController.stream;
 
   @override
-  Stream<TelemetryMessage> get messages => _messageController.stream;
+  Stream<DeviceMessage> get deviceMessages => _deviceController.stream;
+
+  @override
+  Stream<RegistryRecord> get registryRecords => _registryController.stream;
+
+  void _subscribeDevices(MqttServerClient client) {
+    final followed = _followed;
+    for (final channel in channels) {
+      if (followed == null) {
+        client.subscribe('$_root/+/$channel', MqttQos.atLeastOnce);
+      } else {
+        for (final id in followed) {
+          client.subscribe('$_root/$id/$channel', MqttQos.atLeastOnce);
+        }
+      }
+    }
+  }
+
+  void _unsubscribeDevices(MqttServerClient client) {
+    final followed = _followed;
+    for (final channel in channels) {
+      if (followed == null) {
+        client.unsubscribe('$_root/+/$channel');
+      } else {
+        for (final id in followed) {
+          client.unsubscribe('$_root/$id/$channel');
+        }
+      }
+    }
+  }
+
+  @override
+  Future<void> followDevices(Set<String>? deviceIds) async {
+    final client = _client;
+    if (client != null && _status == ConnectionStatus.connected) _unsubscribeDevices(client);
+    _followed = deviceIds == null ? null : Set.of(deviceIds);
+    if (client != null && _status == ConnectionStatus.connected) _subscribeDevices(client);
+    _logger.info('Following ${deviceIds == null ? 'every board' : '${deviceIds.length} board(s)'}');
+  }
 
   @override
   ConnectionStatus get currentStatus => _status;
 
-  @override
-  Stream<DeviceAck> get acks => _ackController.stream;
 
   void _setStatus(ConnectionStatus value) {
     if (_status == value) return;
@@ -82,8 +132,8 @@ class MqttTelemetryRepository implements TelemetryRepository {
     _setStatus(ConnectionStatus.connecting);
 
     final client = _clientFactory(config.host, clientId, config.port)
-      ..secure = true
-      ..securityContext = SecurityContext.defaultContext
+      ..secure = config.tls
+      ..securityContext = _securityContext(config)
       ..keepAlivePeriod = config.keepAliveSeconds
       ..connectTimeoutPeriod = config.connectTimeout.inMilliseconds
       ..onDisconnected = (() => _onDisconnected(generation));
@@ -96,7 +146,14 @@ class MqttTelemetryRepository implements TelemetryRepository {
     bool superseded() => generation != _generation;
 
     try {
-      await client.connect(config.username, config.password);
+      // Hard limit: an address that does not resolve can hang the client far
+      // beyond its own connect timeout.
+      await client.connect(config.username, config.password).timeout(config.connectTimeout + const Duration(seconds: 10));
+    } on TimeoutException catch (e) {
+      if (superseded()) return _discard(client);
+      _logger.error('Broker connection timed out', e);
+      await disconnect();
+      return Failure('O servidor não respondeu: confira o endereço e a porta', e);
     } on Exception catch (e, s) {
       if (superseded()) return _discard(client);
       _logger.error('Broker connection failed', e, s);
@@ -113,10 +170,10 @@ class MqttTelemetryRepository implements TelemetryRepository {
       return Failure('Falha ao conectar. Estado: $state | Código: $code');
     }
 
-    _logger.info('Connected; subscribing to ${config.topic}');
-    client.subscribe(config.topic, MqttQos.atMostOnce);
-    _ackTopic = '${config.topic}/ack';
-    client.subscribe(_ackTopic, MqttQos.atMostOnce); // device ACKs (e.g. SMS sent by the device)
+    _root = config.topic;
+    _logger.info('Connected; subscribing to the boards and to $_root/$registryFolder/#');
+    _subscribeDevices(client);
+    client.subscribe('$_root/$registryFolder/#', MqttQos.atLeastOnce);
     _updates = client.updates?.listen(
       _onMessages,
       onError: (Object e) => _logger.error('MQTT message stream error', e),
@@ -124,6 +181,12 @@ class MqttTelemetryRepository implements TelemetryRepository {
     );
     _setStatus(ConnectionStatus.connected);
     return const Success(null);
+  }
+
+  /// The phone's trusted authorities, plus the broker's own certificate when given.
+  static SecurityContext _securityContext(BrokerConfig config) {
+    if (config.caPem.trim().isEmpty) return SecurityContext.defaultContext;
+    return SecurityContext(withTrustedRoots: true)..setTrustedCertificatesBytes(utf8.encode(config.caPem));
   }
 
   @override
@@ -157,19 +220,84 @@ class MqttTelemetryRepository implements TelemetryRepository {
       final message = received.payload;
       if (message is! MqttPublishMessage) continue;
       final raw = MqttPublishPayload.bytesToStringAsString(message.payload.message);
-      if (received.topic == _ackTopic) {
-        final ack = DeviceAck.tryParse(raw);
-        if (ack != null && !_ackController.isClosed) _ackController.add(ack);
+      final regPrefix = '$_root/$registryFolder/';
+      if (received.topic.startsWith(regPrefix)) {
+        final rest = received.topic.substring(regPrefix.length).split('/');
+        if (rest.length == 2 && !_registryController.isClosed) {
+          _registryController.add(RegistryRecord(rest[0], rest[1], raw));
+        }
         continue;
       }
-      final position = _parser.parse(raw);
-      _logger.info('Message on ${received.topic}: $raw');
-      if (position == null) _logger.warn('Unrecognized position format');
-      if (!_messageController.isClosed) {
-        _messageController
-            .add(TelemetryMessage(topic: received.topic, raw: raw, receivedAt: _clock.now(), position: position));
+      final parsed = parseDeviceMessage(_root, received.topic, raw, _clock.now(), _parser);
+      if (parsed == null) continue;
+      if (parsed is! DevicePositionReceived) _logger.info('${received.topic}: $raw');
+      if (!_deviceController.isClosed) _deviceController.add(parsed);
+    }
+  }
+
+  /// `<root>/<id>/<channel>` + payload → [DeviceMessage] (`null` when not a device message).
+  static DeviceMessage? parseDeviceMessage(String root, String topic, String raw, DateTime at, PositionParser parser) {
+    final parts = topic.split('/');
+    if (parts.length != 3 || parts[0] != root || parts[1].isEmpty) return null;
+    final id = parts[1];
+    if (raw.trim().isEmpty) return null; // retained message cleared
+    Map<String, dynamic>? json() {
+      try {
+        final v = jsonDecode(raw);
+        return v is Map<String, dynamic> ? v : null;
+      } on FormatException {
+        return null;
       }
     }
+
+    switch (parts[2]) {
+      case 'info':
+        final j = json();
+        if (j == null) return null;
+        return DeviceInfoReceived(id, at, DeviceInfo(id: id, model: '${j['model'] ?? ''}', firmware: '${j['fw'] ?? ''}'));
+      case 'status':
+        final j = json();
+        if (j == null || j['online'] is! bool) return null;
+        return DeviceStatusReceived(id, at, online: j['online'] as bool, network: '${j['net'] ?? ''}');
+      case 'pos':
+        final p = parser.parse(raw);
+        return p == null ? null : DevicePositionReceived(id, at, p);
+      case 'ack':
+        final ack = DeviceAck.tryParse(raw);
+        return ack == null ? null : DeviceAckReceived(id, at, ack);
+      case 'net':
+        return DeviceNetworkReport(id, at, raw);
+      case 'ports':
+        final j = json();
+        return j == null ? null : DevicePortsReceived(id, at, parsePorts(j));
+    }
+    return null;
+  }
+
+  static PortMap parsePorts(Map<String, dynamic> j) {
+    final free = [for (final p in (j['free'] as List? ?? const [])) if (p is num) p.toInt()];
+    final used = <OutputState>[];
+    for (final u in (j['used'] as List? ?? const [])) {
+      if (u is! Map) continue;
+      final name = u['name'], pin = u['pin'];
+      if (name is! String || pin is! num) continue;
+      used.add(OutputState(
+        spec: OutputSpec(
+          name: name,
+          pin: pin.toInt(),
+          activeLow: u['low'] == true,
+          onCommand: u['on_cmd'] as String?,
+          offCommand: u['off_cmd'] as String?,
+          pulseSeconds: (u['pulse_s'] as num?)?.toInt() ?? 0,
+        ),
+        on: u['on'] == true,
+      ));
+    }
+    final reserved = <int, String>{
+      for (final r in (j['reserved'] as List? ?? const []))
+        if (r is Map && r['pin'] is num) (r['pin'] as num).toInt(): '${r['use'] ?? ''}',
+    };
+    return PortMap(free: free, used: used, reserved: reserved);
   }
 
   void _onDisconnected(int generation) {
@@ -203,6 +331,7 @@ class MqttTelemetryRepository implements TelemetryRepository {
   Future<void> dispose() async {
     await disconnect();
     await _statusController.close();
-    await _messageController.close();
+    await _deviceController.close();
+    await _registryController.close();
   }
 }

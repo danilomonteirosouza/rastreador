@@ -68,7 +68,7 @@ void TrackerService::process() {
     case State::Publish: {
       String payload = position_.toPayload();
       log_.info("GPS payload: " + payload);
-      if (publish_) publish_(cfg::kTopicPosition, payload);
+      if (publish_) publish_(topics_.pos, payload);
       if (onPosition_) onPosition_(position_);
       state_ = State::Idle;
       return;

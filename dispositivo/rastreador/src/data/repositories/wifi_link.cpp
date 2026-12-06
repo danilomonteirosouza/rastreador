@@ -26,7 +26,7 @@ bool WifiLink::connect() {
 
   log_.step("WIFI FALLBACK");
   WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid_, password_);
+  WiFi.begin(settings_.wifiSsid.c_str(), settings_.wifiPass.c_str());
 
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < cfg::kWifiConnectTimeoutMs) {
@@ -54,7 +54,7 @@ bool WifiLink::connect() {
 
 LinkStatus WifiLink::status() {
   LinkStatus s;
-  s.name = ssid_;
+  s.name = settings_.wifiSsid;
   s.connected = WiFi.status() == WL_CONNECTED;
   s.attempt = s.connected ? "connected" : (state_.usingWifi ? "failed" : "not_attempted");
   if (s.connected) {

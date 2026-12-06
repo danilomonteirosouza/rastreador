@@ -44,9 +44,25 @@ void ConnectivityManager::ensureMqtt() {
   connectMqtt();
 }
 
-bool ConnectivityManager::publish(const String& topic, const String& payload) {
-  if (state_.usingGsm && cellularMqtt_.isConnected()) return cellularMqtt_.publish(topic, payload);
-  if (state_.usingWifi && wifiMqtt_.isConnected()) return wifiMqtt_.publish(topic, payload);
+void ConnectivityManager::restartMqtt() {
+  log_.warn("Restarting the MQTT session with the current settings");
+  cellularMqtt_.stop();
+  wifiMqtt_.stop();
+  lastMqttReconnect_ = 0;
+}
+
+void ConnectivityManager::restartWifi() {
+  if (!state_.usingWifi) return;
+  log_.warn("Reconnecting the Wi-Fi with the current settings");
+  wifiMqtt_.stop();
+  wifi_.disconnect();
+  if (!wifi_.connect()) log_.err("Wi-Fi did not connect with the current settings");
+  lastMqttReconnect_ = 0;
+}
+
+bool ConnectivityManager::publish(const String& topic, const String& payload, bool retained) {
+  if (state_.usingGsm && cellularMqtt_.isConnected()) return cellularMqtt_.publish(topic, payload, retained);
+  if (state_.usingWifi && wifiMqtt_.isConnected()) return wifiMqtt_.publish(topic, payload, retained);
   log_.err("No MQTT client available to publish");
   return false;
 }

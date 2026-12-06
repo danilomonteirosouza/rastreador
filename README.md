@@ -33,10 +33,12 @@ BoviTrace has three tiers:
 | Tier | Component | Role |
 |---|---|---|
 | **Device** | ESP32 + SIMCom A7670E modem (LTE Cat-1) with built-in GNSS – LilyGO TTGO T-Call A7670E board | Reads the position from satellites and publishes it over 4G or, when 4G is unavailable, over Wi-Fi |
-| **Communication** | **HiveMQ Cloud** MQTT broker (TLS, port 8883, user/password) | Receives positions from the device and delivers them to the app; carries commands and acknowledgments |
-| **Application** | **Flutter** app (Android and iOS) | Local sign-in, map with the animal, virtual fence (geofence) and alerts (animated in-app banner plus a selectable service: WhatsApp, CallMeBot, WhatsApp Cloud API, Telegram or SMS) |
+| **Communication** | An **MQTT broker** with TLS and user/password – HiveMQ Cloud by default; EMQX Cloud, Mosquitto or any compatible broker can replace it from the app (6.6) | Carries positions, presence, commands, acknowledgments and the configuration of every board; by default it also keeps the shared herd register (6.8) |
+| **Application** | **Flutter** app (Android and iOS) | Map with the whole herd, named areas (pastures), teams with their own phone, profiles (Admin, Gestor, Funcionário), outputs of each board, alerts (in-app banner plus a selectable service) and everything the boards need, sent over the air |
 
-Flow in short: the device reads the GNSS in ~1-minute cycles → publishes `latitude: X, longitude: Y` to the `rastreador` topic → the app, subscribed to the same topic, updates the map, measures the distance to the geofence center and, when the animal leaves the area or the device stays silent for 60 s, shows an in-app alert and sends the alert through the service chosen in the settings.
+**1 or N boards, one firmware.** Every board runs the **same firmware**: it takes its identity from the chip (`deviceIdFromChip()`, 12 hex digits) and talks on its own topics, `rastreador/<id>/…`. A new board shows up in the app as **"Nova placa encontrada"**; the manager adds it to the herd (name, color, area, team). Nothing is programmed per board and, after the first flashing, **nothing needs to be done on the animal**: broker, Wi-Fi, APN, SMS recipients, area and outputs are all sent by the app over MQTT.
+
+Flow in short: each board reads its GNSS in ~1-minute cycles → publishes `{"lat":…,"lng":…}` on `rastreador/<id>/pos` → the app shows it on the map, checks it against the animal's area and raises alerts; the board itself also checks its area and sends the SMS alerts through its own SIM to the team's phone and the supervision phones, even with the app closed.
 
 > Topic names, command names and the user-facing app texts are in Portuguese because the system is used in Brazil. All code, comments, logs and documentation are in English.
 
@@ -59,13 +61,13 @@ flowchart LR
     end
 
     subgraph CLOUD["Cloud"]
-        BROKER["HiveMQ Cloud<br/>MQTT over TLS :8883<br/>user/password auth"]
+        BROKER["MQTT broker (HiveMQ by default)<br/>TLS :8883 · user/password<br/>+ shared register (_registro)"]
     end
 
     subgraph PHONE["Farmer's phone"]
-        APP["Flutter app v3.2<br/>(Clean Architecture)"]
+        APP["Flutter app v4<br/>(Clean Architecture)"]
         MAP["Map service (MapProvider)<br/>default: OpenStreetMap"]
-        DB["SQLite<br/>(accounts and session)"]
+        DB["SQLite<br/>(accounts, herd cache)"]
         WA["Alert service (AlertService)<br/>WhatsApp · CallMeBot · Meta<br/>Telegram · SMS"]
         APP --> MAP
         APP --> DB
@@ -74,7 +76,8 @@ flowchart LR
 
     MODEM -- "4G: native modem MQTT(S) client<br/>(AT+CMQTT*, QoS 1)" --> BROKER
     WIFI -- "Wi-Fi: PubSubClient + WiFiClientSecure<br/>(QoS 0)" --> BROKER
-    BROKER -- "subscription to rastreador<br/>(QoS 0)" --> APP
+    BROKER -- "rastreador/+/info · status · pos · ack · net · ports<br/>rastreador/_registro/#" --> APP
+    APP -- "rastreador/<id>/cmd · config · setup · outputs" --> BROKER
 ```
 
 ### 2.2 From a position to an alert
@@ -84,24 +87,25 @@ sequenceDiagram
     autonumber
     participant G as GNSS (A7670E)
     participant F as Firmware (ESP32)
-    participant B as HiveMQ Cloud
+    participant B as MQTT broker
     participant A as App
-    participant W as Alert service
+    participant P as Phones (team + supervision)
 
-    F->>G: AT+CGNSSPWR=0 / AT+CGNSSMODE=1 / AT+CGNSSPWR=1
-    Note over F: waits 30 s (first-fix window)
-    loop every 5 s, up to 60 attempts
+    A->>B: rastreador/<id>/config (retained)<br/>name, area, fence, SMS recipients
+    B->>F: config (on every connection)
+    loop every ~60 s
         F->>G: AT+CGNSSINFO
-        G-->>F: +CGNSSINFO: ... lat, N/S, lon, E/W ...
+        G-->>F: lat, lon
+        F->>B: rastreador/<id>/pos {"lat":..,"lng":..}
+        B->>A: position of that animal
+        F->>F: inside the area?
     end
-    F->>B: PUBLISH rastreador<br/>"latitude: -7.5612345, longitude: -35.0012345"
-    B->>A: message delivery
-    A->>A: updates the map, measures the distance to the geofence center
-    alt distance > configured radius
-        A->>A: animated "Saiu da área!" banner
-        A->>W: sends "ALERTA: ... saiu da área de atuação"<br/>through the selected service
+    alt left the area
+        F->>P: SMS "BoviTrace ALERTA: Mimosa saiu de Pasto 1 ..." (own SIM)
+        F->>B: rastreador/<id>/ack {"cmd":"sms","detail":"geofence alert sent to ***4051, ***3033"}
+        A->>A: red marker, banner and alert through the chosen service
     end
-    Note over A: no position for 60 s:<br/>"Sem sinal" banner + alert through the selected service
+    Note over A: no position for 3 min, or the broker publishes the board's<br/>last will {"online":false}: "Sem sinal"
 ```
 
 ### 2.3 Device connectivity decision
@@ -142,6 +146,8 @@ rastreador/
 │       ├── utilities.h               ← LilyGO pin map (board selection)
 │       ├── secrets.example.h         ← credentials template (copy to secrets.h)
 │       └── readme.md                 ← basic AT commands for diagnostics
+├── ferramentas/
+│   └── sim_rebanho.py                ← herd simulator (N virtual boards, v4 protocol)
 └── aplicativo/                       ← MOBILE APP (Flutter)
     ├── pubspec.yaml / pubspec.lock   ← dependencies and native splash setup
     ├── assets/                       ← lottie/ (original animations), branding/ (splash logo)
@@ -170,93 +176,110 @@ The two parts are independent: they are built with different tools and only talk
 
 | Item | Value |
 |---|---|
-| Service | HiveMQ Cloud (project cluster) |
-| Port | **8883** (MQTT over TLS) |
-| Authentication | HiveMQ user and password (from `secrets.h` / `secrets.dart`) |
-| Root certificate | ISRG Root X1 (Let's Encrypt), embedded in the firmware (`kRootCa`) |
+| Service | any MQTT 3.1.1 broker with TLS and user/password and free topics: **HiveMQ Cloud** (default), **EMQX Cloud**, **Mosquitto** (own server) – switched from the app, boards included (6.6) |
+| Port | **8883** (MQTT over TLS) by default; port and TLS are configurable (TLS off only on a private network) |
+| Authentication | broker user and password: `secrets.h` / `secrets.dart` are only the factory defaults; afterwards the app sends them to the boards (5.16) |
+| Root certificates | a bundle of 6 roots from the Mozilla list (ISRG X1/X2, DigiCert G2, Amazon CA 1, GTS R1, USERTrust RSA) embedded in the firmware, or a certificate sent by the app (5.18) |
+| Not compatible | brokers that require a certificate per device or fixed topics (AWS IoT Core, Azure IoT Hub/Event Grid); Google Cloud IoT Core was shut down in 2023 |
 
 ### 4.2 Topics
 
-| Topic | Published by | Subscribed by | Content |
+Every board uses `rastreador/<id>/<channel>`, where `<id>` is its chip id (12 lowercase hex digits, e.g. `c82e183cf3c4`). The root `rastreador` is fixed in the firmware.
+
+| Channel | Direction | Retained | Content |
 |---|---|---|---|
-| `rastreador` | device | app **and** device | GNSS position (text) and, in the other direction, commands to the device |
-| `rastreador/ack` | device | app (SMS notices) | command and SMS acknowledgments (JSON) |
-| `rastreador/status` | device | – (available for monitoring) | network report, answer to the `statusRede` command (JSON) |
-| `rastreador/config` | app (**retained**) | device | SMS recipient and geofence for the device's own SMS alerts (JSON, 5.15) |
-| `rastreador/sms` | app | device | request for a test SMS ("Enviar teste") (JSON) |
-| `firstAttemptConnection` | device | – | `Communication working properly`, published on every successful MQTT connection |
+| `info` | board → app | yes | `{"id","model","fw"}` – published on every connection |
+| `status` | board → app | yes | `{"online":true,"id","net","fw"}` on connection; **last will** `{"online":false,"id"}` published by the broker when the board drops |
+| `pos` | board → app (and board) | no | `{"lat":-7.5806470,"lng":-35.0514603}` – 7 decimals; the board also checks positions published here (simulation) |
+| `cmd` | app → board | no | command text: `ligarLed`, `desligarLed`, `ligarSirene:10` (output on for 10 s), `statusRede`, `testeSms` |
+| `ack` | board → app | no | acknowledgments of commands, SMS and setups (JSON) |
+| `net` | board → app | no | network report, answer to `statusRede` |
+| `config` | app → board | yes | animal name, area name, fence and SMS recipients (5.15) |
+| `setup` | app → board | yes, until confirmed | broker, Wi-Fi and APN (5.16); the app clears it once the board confirms |
+| `outputs` | app → board | yes | the board's output list (5.17) |
+| `io` | board → app | yes | `{"LED":false,"Motor":false,"Sirene":true}` – state of every output |
+| `ports` | board → app | yes | free, used and reserved GPIOs (5.17) |
+
+Shared register (app ⇄ app, retained, when the data lives on MQTT – 6.8): `rastreador/_registro/{animais,areas,equipes,usuarios}/<id>` and `rastreador/_registro/ajustes/supervisao`.
 
 ### 4.3 Message formats
 
-**Position** (`rastreador`), always 7 decimals, decimal degrees, south and west negative:
-
-```
-latitude: -7.5612345, longitude: -35.0012345
-```
-
-**Command acknowledgment** (`rastreador/ack`):
+**Acknowledgment** (`ack`):
 
 ```json
-{"type":"ack","cmd":"ligarLed","status":"ok","detail":"executed","network":"WiFi","millis":111704}
+{"type":"ack","id":"c82e183cf3c4","cmd":"ligarSirene","status":"ok","detail":"Sirene on for 5 s","network":"4G","millis":3483376}
 ```
 
 | Field | Values |
 |---|---|
-| `status` | `ok` (command recognized and applied) or `ignored` (unknown command) |
-| `detail` | `executed`, `network status published` (for `statusRede`) or `unknown command` |
-| `network` | `4G`, `WiFi` or `NONE` – interface in use |
-| `millis` | time since the ESP32 booted, in ms |
+| `cmd` | the command, `sms` (SMS result) or `setup` (network setup, with `"v"`) |
+| `status` | `ok`, `ignored` (unknown command), `failed`, `partial` (SMS reached only some recipients), `applying` / `rolled_back` (setup) |
+| `detail` | e.g. `LED on`, `network status published`, `geofence alert sent to ***4051, ***3033`, `could not connect with the new settings; previous settings restored` |
+| `network` | `4G`, `WiFi` or `NONE` |
 
-**Network report** (`rastreador/status`), answer to the `statusRede` command:
+**Board config** (`config`, retained, written by the app – 5.15):
 
 ```json
-{"type":"network_status","active":"WiFi",
- "summary":"4G VIVO (APN zap.vivo.com.br): failed - no network registration: no signal (CSQ=99). In use: Wi-Fi 'my-network'",
- "cellular":{"connected":false,"name":"VIVO","mcc_mnc":"72406","apn":"zap.vivo.com.br","operator":"",
-             "registration":"NOT_REGISTERED","attempt":"failed","detail":"no network registration: no signal (CSQ=99)",
-             "signal_dbm":null,"ip":""},
- "wifi":{"connected":true,"name":"my-network","attempt":"connected","detail":"","signal_dbm":-55,"ip":"192.168.1.16"},
- "millis":123456}
+{"name":"Mimosa","area":"Pasto 1","sms_to":["5581999999999","5581988888888"],
+ "fence":{"lat":-7.5805141,"lng":-35.0510572,"radius_m":500}}
+```
+
+**Network setup** (`setup`, retained until confirmed – 5.16). Only the blocks given are changed; `v` (seconds since 1970) must grow:
+
+```json
+{"v":1796578062,
+ "mqtt":{"host":"xxxx.emqxsl.com","user":"u","pass":"p","port":8883,"tls":true,"ca":"-----BEGIN CERTIFICATE-----\n..."},
+ "wifi":{"ssid":"Fazenda","pass":"..."},
+ "apn":{"name":"","user":"","pass":""}}
+```
+
+**Outputs** (`outputs`, retained – 5.17):
+
+```json
+{"outputs":[{"name":"Sirene","pin":32,"low":false,"on":"ligarSirene","off":"desligarSirene","pulse_s":5}]}
+```
+
+**Ports** (`ports`, retained):
+
+```json
+{"free":[18,19,21,22,23],
+ "used":[{"pin":32,"name":"Sirene","on":false,"low":false,"on_cmd":"ligarSirene","off_cmd":"desligarSirene","pulse_s":5}],
+ "reserved":[{"pin":26,"use":"modem TX"}]}
+```
+
+**Network report** (`net`, answer to `statusRede`):
+
+```json
+{"type":"network_status","id":"c82e183cf3c4","active":"4G",
+ "summary":"4G VIVO (APN zap.vivo.com.br): connected. In use: 4G",
+ "cellular":{"connected":true,"name":"VIVO","mcc_mnc":"72411","apn":"zap.vivo.com.br","operator":"72411",
+             "registration":"REGISTERED_HOME","attempt":"connected","detail":"","signal_dbm":-83,"ip":"100.112.3.9"},
+ "wifi":{"connected":false,"name":"Fazenda","attempt":"not_attempted","detail":"","signal_dbm":null,"ip":""},
+ "alerts":{"sms_to":"***4051, ***3033","fence":{"lat":-7.5805141,"lng":-35.0510572,"radius_m":500},"outside":false},
+ "setup":{"v":1796578063,"broker":"xxxx.s2.eu.hivemq.cloud","wifi":"Fazenda","apn":"auto"},
+ "io":{"allowed_pins":[17,18,19,21,22,23,32,33],"outputs":[{"name":"LED","pin":33,"on":false}]},
+ "millis":3643365}
 ```
 
 | Field | Meaning |
 |---|---|
 | `active` | interface in use: `4G`, `WiFi` or `NONE` |
-| `summary` | one line: carrier detected, APN, whether 4G connected and which network is in use |
-| `cellular.name` / `mcc_mnc` | carrier of the SIM and its code, read from the IMSI (`AT+CIMI`) |
-| `cellular.apn` | APN used in the last 4G attempt |
-| `cellular.operator` / `registration` | network the modem sees now (`AT+COPS?`) and the registration state |
-| `cellular.attempt` | `connected`, `failed`, `not_attempted`, `no_sim` or `unknown_carrier`; `detail` says why it failed |
-| `wifi.name` | Wi-Fi network (SSID) |
-| `signal_dbm` | signal in dBm, or `null` when unknown |
+| `cellular.name` / `mcc_mnc` | carrier of the SIM, from the IMSI (`AT+CIMI`); `apn` used in the last attempt |
+| `cellular.registration` / `attempt` / `detail` | registration state and why 4G failed, when it did |
+| `alerts` | SMS recipients (masked), fence and whether the last position was outside |
+| `setup` | version of the network setup in effect, broker, Wi-Fi and APN |
 
-**Device alert config** (`rastreador/config`, published **retained** by the app; the device keeps it only in memory):
-
-```json
-{"sms_to":"5581999999999","fence":{"lat":-7.5805602,"lng":-35.0513954,"radius_m":800}}
-```
-
-`sms_to` empty = the device sends no SMS; `fence` is `null` until the app defines the center.
-
-**Test SMS request** (`rastreador/sms`): `{"text":"..."}`. **SMS acknowledgment** (`rastreador/ack`): `{"type":"ack","cmd":"sms","status":"ok","detail":"geofence alert sent to ***9999",...}` – `status` `failed` brings the reason (e.g. `SMS not sent: not registered on a cellular network`).
-
-**Formats accepted by the app** (tried in order – `CompositePositionParser`):
-
-1. `latitude: <num>, longitude: <num>` (case-insensitive) – firmware format;
-2. JSON `{"lat": <num>, "lng": <num>}`;
-3. `<lat>,<lng>` (two comma-separated numbers).
-
-Coordinates outside ±90 / ±180 are discarded.
+**Positions accepted by the app** (tried in order – `CompositePositionParser`): JSON `{"lat":…,"lng":…}`, `latitude: <num>, longitude: <num>` and `<lat>,<lng>`. Coordinates outside ±90 / ±180 are discarded.
 
 ### 4.4 Quality of service
 
 | Path | QoS |
 |---|---|
-| Device → broker over 4G (native modem client) | 1 (publish and subscribe) |
-| Device → broker over Wi-Fi (PubSubClient) | 0 (PubSubClient publishes at QoS 0) |
-| Broker → app | 0 (`MqttQos.atMostOnce`) |
+| Board → broker over 4G (native modem client) | 1 (publish and subscribe) |
+| Board → broker over Wi-Fi (PubSubClient) | 0 publish, 1 subscribe |
+| App ⇄ broker | 1 (`MqttQos.atLeastOnce`) |
 
-> The device publishes positions to and subscribes to the same `rastreador` topic. Positions received on the topic (its own echo, or a simulation published on the broker) go through the device's geofence check (5.15); they are not commands and get no ACK.
+Largest message handled by the board: **6 KB** (a setup with a 3900-byte certificate is ~4.4 KB).
 
 ---
 
@@ -284,8 +307,7 @@ Coordinates outside ±90 / ±180 are discarded.
 | `MODEM_DTR_PIN` | 14 | kept low |
 | `MODEM_RING_PIN` | 13 | not used |
 | `BOARD_LED_PIN` | 12 | board LED (not used) |
-| Motor output (`cfg::kMotorPin`) | 17 | driven by `ligarMotor` / `desligarMotor` |
-| LED output (`cfg::kLedPin`) | 33 | driven by `ligarLed` / `desligarLed` (inverted logic) |
+| Outputs | 17, 18, 19, 21, 22, 23, 32, 33 | configured from the app (5.17); factory list: **LED** on 33 (active low) and **Motor** on 17 |
 
 **Using the LilyGO T-A7670SA R2** (also purchased by the project): comment out `LILYGO_T_CALL_A7670_V1_0` and uncomment `LILYGO_T_A7670` in `utilities.h`. Pins become:
 
@@ -296,7 +318,7 @@ Coordinates outside ±90 / ±180 are discarded.
 | `BOARD_POWERON_PIN` | 12 (must stay high to power the modem; handled by the firmware) |
 | `MODEM_RESET_PIN` | 5 (active high) |
 | `MODEM_DTR_PIN` | 25 |
-| `MODEM_RING_PIN` | 33 – **conflicts with the LED output (GPIO 33)**: change `cfg::kLedPin` before using this board |
+| `MODEM_RING_PIN` | 33 – **conflicts with the factory LED output (GPIO 33)**: move that output to a free port from the app |
 | `BOARD_BAT_ADC_PIN` | 35 (battery reading available on the board) |
 
 ### 5.2 Development environment
@@ -317,15 +339,15 @@ The firmware follows **SOLID** and **Clean Architecture**: the business rules (t
 flowchart TB
     INO["rastreador.ino<br/>composition root"]
     subgraph DOMAIN["src/domain"]
-        UC["usecases/<br/>ConnectivityManager · TrackerService · CommandProcessor · SmsAlerts"]
-        REPO["repositories/ (contracts)<br/>INetworkLink · IMessageTransport · IPositionProvider<br/>IActuator · ISimMonitor · ISmsSender"]
-        ENT["entities/<br/>GeoPosition · NetworkState"]
+        UC["usecases/<br/>ConnectivityManager · TrackerService · CommandProcessor · SmsAlerts<br/>DevicePresence · RemoteSetup · OutputBank"]
+        REPO["repositories/ (contracts)<br/>INetworkLink · IMessageTransport · IPositionProvider<br/>IOutputPort · ISimMonitor · ISmsSender · ISettingsStore"]
+        ENT["entities/<br/>DeviceTopics · DeviceSettings · AlertConfig · OutputSpec<br/>GeoPosition · NetworkState · MqttSession"]
     end
     subgraph DATA["src/data"]
-        DS["datasources/<br/>ModemAt · SimMonitor · GpioActuator"]
+        DS["datasources/<br/>ModemAt · SimMonitor · GpioOutputPort · NvsSettingsStore"]
         RP["repositories/<br/>CellularLink · WifiLink · ModemMqttTransport<br/>WifiMqttTransport · A7670Gnss · ModemSmsSender"]
     end
-    CORE["src/core<br/>platform · config (app_config, root_ca) · logging · utils (PriorityWindow)"]
+    CORE["src/core<br/>platform (board, device_identity) · config (app_config, root_ca) · logging · utils"]
     INO --> UC & DS & RP
     UC --> REPO & ENT
     RP -.implements.-> REPO
@@ -337,39 +359,41 @@ flowchart TB
 
 | Layer / file | Class | Responsibility |
 |---|---|---|
-| `core/platform/board.h` | – | TinyGSM modem model and the board pin map |
-| `core/config/app_config.h` | `cfg::` | topics, timings, carriers (`kApns`), output pins; reads `secrets.h` |
-| `core/config/root_ca.*` | `kRootCa` | ISRG Root X1 certificate (TLS) |
+| `core/platform/board.h` · `device_identity.h` | – | TinyGSM modem model, pin map; `deviceIdFromChip()` (12 hex digits from the ESP32 eFuse MAC) |
+| `core/config/app_config.h` | `cfg::` | topic root, timings, carriers (`kApns`), limits (`kMaxMqttMessageBytes`); factory defaults from `secrets.h` |
+| `core/config/root_ca.*` | `kRootCa` | bundle of 6 root certificates (5.18) |
 | `core/logging/logger.*` | `ILogger`, `SerialLogger` | `[millis ms] [INFO/OK/WARN/ERROR]` serial log |
-| `core/utils/priority_window.h` | `PriorityWindow` | 5 s window that pauses non-critical tasks after a command |
-| `core/utils/json_field.h` · `geo_math.h` | `json::`, `geo::` | flat JSON field reader; haversine distance |
-| `domain/entities/` | `GeoPosition`, `NetworkState` | position (payload format) and active interface |
-| `domain/repositories/` | `INetworkLink`, `IMessageTransport`, `IPositionProvider`, `IActuator`, `ISimMonitor` | contracts used by the use cases |
-| `domain/usecases/connectivity_manager.*` | `ConnectivityManager` | boot (4G or Wi-Fi), supervision every 15 s, failover, `ensureMqtt`, unified publishing |
-| `domain/usecases/tracker_service.*` | `TrackerService` | GNSS state machine and publishing |
-| `domain/usecases/command_processor.*` | `CommandProcessor` | remote commands and ACK on `rastreador/ack` |
-| `data/datasources/modem_at.*` | `ModemAt` | reset/PWRKEY, AutoBaud, AT commands and answers; exposes TinyGSM |
+| `core/utils/` | `PriorityWindow`, `json::`, `geo::` | priority window after a command; flat JSON reader (strings, numbers, booleans, string lists); haversine |
+| `domain/entities/` | `DeviceTopics`, `DeviceSettings`, `AlertConfig`, `OutputSpec`, `GeoPosition`, `NetworkState`, `MqttSession` | per-board topics; broker/Wi-Fi/APN settings; SMS config; outputs; session (client id, last will, subscriptions) |
+| `domain/usecases/connectivity_manager.*` | `ConnectivityManager` | boot (4G or Wi-Fi), supervision every 15 s, failover, `ensureMqtt`, `restartMqtt`/`restartWifi`, unified publishing |
+| `domain/usecases/device_presence.h` | `DevicePresence` | MQTT session of the board: `info` + `status` online (retained), last will offline, subscriptions |
+| `domain/usecases/tracker_service.*` | `TrackerService` | GNSS state machine and publishing on `pos` |
+| `domain/usecases/command_processor.*` | `CommandProcessor` | commands on `cmd` and ACK on `ack` |
+| `domain/usecases/sms_alerts.*` | `SmsAlerts` | SMS alerts sent by the board (5.15) |
+| `domain/usecases/remote_setup.*` | `RemoteSetup` | broker/Wi-Fi/APN from the app with rollback (5.16) |
+| `domain/usecases/output_bank.*` | `OutputBank` | configurable outputs, pulses, `io` and `ports` (5.17) |
+| `data/datasources/modem_at.*` | `ModemAt` | reset/PWRKEY, AutoBaud, AT commands; 8 KB receive buffer; hands bytes read during AT commands to the MQTT parser |
 | `data/datasources/sim_monitor.*` | `SimMonitor` | `AT+CPIN?` with removal/return debounce |
-| `data/datasources/gpio_actuator.h` | `GpioActuator` | GPIO 17 (motor) and 33 (LED) outputs |
-| `data/repositories/cellular_link.*` | `CellularLink` | radio setup, registration, Vivo/TIM/Claro APNs, 4G health |
-| `data/repositories/wifi_link.*` | `WifiLink` | Wi-Fi fallback and link health |
-| `data/repositories/modem_mqtt_transport.*` | `ModemMqttTransport` | native A7670 MQTT(S): certificate, TLS, CONNECT, PUB, SUB, `+CMQTTRX*` reception |
-| `data/repositories/wifi_mqtt_transport.*` | `WifiMqttTransport` | PubSubClient over `WiFiClientSecure` |
+| `data/datasources/gpio_output_port.h` | `GpioOutputPort` | allowed GPIOs and reserved ones (boot, modem) |
+| `data/datasources/nvs_settings_store.h` | `NvsSettingsStore` | settings in the ESP32 flash (NVS namespace `bovitrace`) |
+| `data/repositories/cellular_link.*` | `CellularLink` | radio setup, registration, carrier from the IMSI, APN (or the one sent by the app), 4G health |
+| `data/repositories/wifi_link.*` | `WifiLink` | Wi-Fi (SSID from the settings) and link health |
+| `data/repositories/modem_mqtt_transport.*` | `ModemMqttTransport` | native A7670 MQTT(S): certificates, TLS, last will, CONNECT, PUB, SUB, `+CMQTTRX*` reception |
+| `data/repositories/wifi_mqtt_transport.*` | `WifiMqttTransport` | PubSubClient over `WiFiClientSecure` (or `WiFiClient` without TLS) |
 | `data/repositories/a7670_gnss.*` | `A7670Gnss` | turns GNSS on and parses `AT+CGNSSINFO` |
 | `data/repositories/modem_sms_sender.*` | `ModemSmsSender` | SMS in text mode (`AT+CMGF=1`, `AT+CMGS`) |
-| `domain/usecases/sms_alerts.*` | `SmsAlerts` | device-side SMS alerts: config from the app, geofence check, 4G-connected notice, test SMS (5.15) |
 
 **Dependency rule:** `domain` includes only `core` and `domain`; `data` implements the domain contracts; only `rastreador.ino` knows the concrete classes. To swap a part (another modem, GPS or transport), implement the matching contract and change only the composition in `rastreador.ino`.
 
 ### 5.4 Startup (`setup`)
 
 1. Opens the serial monitor (115200) and logs the board model (`PRODUCT_MODEL_NAME`).
-2. `GpioActuator::begin()` and `ModemAt::setupPins()`: project outputs (GPIO 17 low, GPIO 33 high), modem power pin when present (`BOARD_POWERON_PIN`), reset, PWRKEY and DTR.
+2. Takes its id from the chip (`rastreador/<id>/…`), turns every output off (`OutputBank::begin()`, factory list until the app sends one) and loads the settings saved from the app (NVS; `secrets.h` values until the first remote setup). Then `ModemAt::setupPins()`: modem power pin when present (`BOARD_POWERON_PIN`), reset, PWRKEY and DTR.
 3. `ModemAt::powerOn()`: starts the modem UART at 115200, applies reset (100 ms + 2.6 s), pulses PWRKEY and searches the modem baud rate (`AutoBaud`, 13 rates, 10 tries each).
 4. `ConnectivityManager::bootConnect()` waits for the SIM for up to **10 s**:
    - **SIM present:** registers and opens mobile data (5.5); falls back to Wi-Fi on failure;
    - **no SIM:** goes straight to Wi-Fi.
-5. Prepares the MQTT client of the active interface and connects to HiveMQ (up to 5 attempts).
+5. Prepares the MQTT client of the active interface and connects to the broker (up to 5 attempts; up to 7 over 4G while it looks for the right root certificate, 5.18).
 6. Sets `systemReady = true` and starts the first GNSS cycle (`TrackerService::begin()`).
 
 If the modem does not answer, or there is no internet or MQTT, `setup` stops and the device stays idle until restarted.
@@ -396,7 +420,7 @@ The SIM is checked (`AT+CPIN?`) before and during registration; if it stops bein
 
 ### 5.6 Wi-Fi fallback
 
-- Station mode (`WIFI_STA`) with the SSID and password from `secrets.h`;
+- Station mode (`WIFI_STA`) with the SSID and password sent by the app (`secrets.h` until then);
 - waits up to **30 s** for the connection;
 - used when there is no SIM at boot, when every APN fails or when 4G drops and does not recover.
 
@@ -417,27 +441,29 @@ On every interface switch, the previous MQTT client is closed and the new one is
 
 | Step | Commands |
 |---|---|
-| Root certificate | `AT+CCERTLIST`; if `hivemq_ca.pem` is missing, `AT+CCERTDOWN="hivemq_ca.pem",<size>` and the PEM |
-| TLS context 0 | `AT+CSSLCFG="sslversion",0,4` · `"authmode",0,1` (server verification) · `"ignorelocaltime",0,1` · `"enableSNI",0,1` · `"cacert",0,"hivemq_ca.pem"` |
+| Root certificates | `AT+CCERTLIST`; each root of the bundle missing from the modem is uploaded as its own file, `bovi_ca0.pem` … `bovi_ca5.pem` (the A7670 takes **one certificate per file**); a certificate from the app goes to `bovi_custom.pem` (5.18) |
+| TLS context 0 | `AT+CSSLCFG="sslversion",0,4` · `"authmode",0,1` (server verification) · `"ignorelocaltime",0,1` · `"enableSNI",0,1` · `"cacert",0,"<file in use>"` – skipped when TLS is off |
 | Service | `AT+CMQTTSTOP` (cleanup) → `AT+CMQTTSTART` |
-| Client 0 | `AT+CMQTTREL=0` → `AT+CMQTTACCQ=0,"<clientId>",1` (SSL client) → `AT+CMQTTSSLCFG=0,0` |
-| Connection | `AT+CMQTTCONNECT=0,"tcp://<server>:8883",60,1,"<user>","<password>"` – 60 s keep-alive, clean session; success = `+CMQTTCONNECT: 0,0` |
+| Client 0 | `AT+CMQTTREL=0` → `AT+CMQTTACCQ=0,"<clientId>",1` (SSL client; `0` without TLS) → `AT+CMQTTSSLCFG=0,0` |
+| Last will | `AT+CMQTTWILLTOPIC` / `AT+CMQTTWILLMSG` = `rastreador/<id>/status` `{"online":false,"id":…}` (the A7670 has no retain flag for the will) |
+| Connection | `AT+CMQTTCONNECT=0,"tcp://<server>:<port>",60,1,"<user>","<password>"` – 60 s keep-alive, clean session; success = `+CMQTTCONNECT: 0,0`; on failure the next attempt uses the next root certificate |
 | Publish | `AT+CMQTTTOPIC` → `AT+CMQTTPAYLOAD` → `AT+CMQTTPUB=0,1,60,0` (QoS 1, not retained); success = `+CMQTTPUB: 0,0` |
 | Subscribe | `AT+CMQTTSUBTOPIC=0,<len>,1` → `AT+CMQTTSUB=0`; success = `+CMQTTSUB: 0,0` |
 | Reception | unsolicited `+CMQTTRXSTART` → `+CMQTTRXTOPIC` → `+CMQTTRXPAYLOAD` → `+CMQTTRXEND`, assembled in `ModemMqttTransport::processLine` and queued; the queue is delivered from the main loop. Bytes read while other AT commands run (flushes, answers, `waitResult`) are handed to the same parser (`ModemAt::setUrcSink`), so no reception is lost – e.g. the retained config that arrives right after `SUBACK` |
 | Drop | `+CMQTTDISC` marks the session as disconnected; `ConnectivityManager::ensureMqtt` reconnects |
 | Shutdown | `AT+CMQTTDISC=0,120` → `AT+CMQTTREL=0` → `AT+CMQTTSTOP` |
 
-- **Client ID:** `ESP32-A7670E-<ESP32 MAC in hex>` (unique per board).
-- **On connect:** publishes `Communication working properly` to `firstAttemptConnection` and subscribes to `rastreador`, `rastreador/config` and `rastreador/sms` (same on Wi-Fi).
+- **Client ID:** `bovitrace-<id>` (unique per board).
+- **On connect** (`DevicePresence`, same on Wi-Fi): publishes `info`, `status` online, `io` and `ports` (retained) and subscribes to its `cmd`, `config`, `setup`, `outputs` and `pos`.
+- **Large messages:** lines up to 6 KB are assembled (`kMaxMqttMessageBytes`) and the UART buffer is 8 KB, so a setup with a certificate arriving while the board sends an SMS is not lost.
 - **Password out of the log:** the serial monitor shows `AT+CMQTTCONNECT` with the password masked (`********`); the command sent to the modem is unchanged.
 
 ### 5.9 MQTT over Wi-Fi
 
-- `PubSubClient` over `WiFiClientSecure`, with the ISRG Root X1 certificate (`setCACert(kRootCa)`);
-- same server, port, credentials and client ID as 4G;
+- `PubSubClient` over `WiFiClientSecure` with the certificate bundle (`setCACert(kRootCa)`; mbedTLS takes the whole bundle) or the certificate from the app; `WiFiClient` when TLS is off;
+- same server, port, credentials, client ID and last will (retained) as 4G;
 - up to 5 attempts per connection; the client `loop()` runs at several points of the main loop and during modem waits (`ConnectivityManager::serviceTransport`);
-- 512-byte message buffer (`WifiMqttTransport`).
+- 6 KB message buffer (`WifiMqttTransport`).
 
 ### 5.10 GNSS reading and position publishing
 
@@ -453,7 +479,7 @@ stateDiagram-v2
     ReadAttempt --> Publish: valid coordinates
     ReadAttempt --> WaitBeforeRead: no fix · waits 5 s
     ReadAttempt --> Idle: 60 attempts without a fix
-    Publish --> Idle: publishes to rastreador
+    Publish --> Idle: publishes to rastreador/<id>/pos
 ```
 
 - **Reading:** `AT+CGNSSINFO`. The answer is comma-separated; fields **5** (latitude), **6** (N/S), **7** (longitude) and **8** (E/W) are used, in decimal degrees. South and west become negative. Empty readings or `0,0` are discarded.
@@ -462,17 +488,15 @@ stateDiagram-v2
 
 ### 5.11 Remote commands
 
-Messages received on `rastreador` (command names are protocol values):
+Text received on `rastreador/<id>/cmd` (command names are protocol values):
 
 | Command (payload) | Action | ACK |
 |---|---|---|
-| `ligarMotor` | GPIO 17 high | `status: ok` |
-| `desligarMotor` | GPIO 17 low | `status: ok` |
-| `ligarLed` | GPIO 33 low (on) | `status: ok` |
-| `desligarLed` | GPIO 33 high (off) | `status: ok` |
-| `statusRede` | publishes the network report on `rastreador/status` (4.3) | `status: ok`, `detail: network status published` |
-| `latitude: X, longitude: Y` | geofence check (5.15), e.g. a simulated position | no ACK |
-| anything else | none | `status: ignored` |
+| `<on>` / `<off>` of an output, e.g. `ligarLed`, `desligarSirene` | output on/off (5.17) | `ok`, `detail: LED on` |
+| `<on>:<seconds>`, e.g. `ligarSirene:10` | output on for that time, then off by itself | `ok`, `detail: Sirene on for 10 s` |
+| `statusRede` | publishes the network report on `net` (4.3) | `ok`, `detail: network status published` |
+| `testeSms` | queues a test SMS to every recipient (5.15) | then an `sms` ACK |
+| anything else | none | `ignored` |
 
 Every received message opens a **5 s priority window**: non-critical tasks (supervision, reconnections, GNSS) wait so the command is handled immediately.
 
@@ -516,18 +540,44 @@ All constants live in `src/core/config/app_config.h` (namespace `cfg`).
 
 ### 5.15 SMS alerts sent by the device
 
-The device sends SMS through its own SIM (Vivo, TIM or Claro), **without the app having to stay open**:
+The board sends SMS through its own SIM (Vivo, TIM or Claro), **without the app having to stay open**, to **every recipient** in its config (up to 4: the team's phone – or the general one when the animal has no team – plus the supervision phones; 6.9):
 
 | When | SMS text (plain ASCII, up to 160 characters) |
 |---|---|
-| 4G comes up (once per boot) | `BoviTrace: rastreador conectado ao 4G VIVO (sinal -87 dBm).` |
-| a position falls outside the geofence (once per exit; re-armed when it comes back) | `BoviTrace ALERTA: rastreador saiu da area. Dist 1496 m (raio 800 m). Local: https://maps.google.com/?q=<lat>,<lng>` |
-| test requested by the app (`rastreador/sms`) | the text sent by the app |
+| 4G comes up (once per boot) | `BoviTrace: Mimosa conectado ao 4G VIVO (sinal -87 dBm).` |
+| a position falls outside its area (once per exit; re-armed when it comes back) | `BoviTrace ALERTA: Mimosa saiu de Pasto 1. Dist 1013 m (raio 500 m). https://maps.google.com/?q=<lat>,<lng>` |
+| its config changes while running (not the copy delivered at boot) | `BoviTrace: config de Mimosa atualizada. Alertas para 2 numeros; area Pasto 1 (raio 500 m).` |
+| a network setup is applied, saved or rolled back (5.16) | `BoviTrace: Mimosa config v… ativa. Broker …, Wi-Fi …, APN auto.` |
+| `testeSms` | `BoviTrace: teste de SMS de Mimosa.` |
 
-- **No number stored on the device:** the app publishes the recipient and the geofence **retained** on `rastreador/config` (6.9); the broker hands it over on every device connection and the device keeps it only in memory. Changing the number or the area in the app is enough.
-- **Positions checked:** every GPS fix and every position received on the `rastreador` topic. Publishing a position outside the area on the broker simulates an exit (the app reacts too).
-- **Sending:** from the main loop (never inside the MQTT callback), only when the SIM is registered on a cellular network; up to 5 tries, 60 s apart. Each result is acknowledged on `rastreador/ack` (`cmd: sms`) with the recipient masked (`***3033`).
-- `statusRede` includes `"alerts":{"sms_to":"***3033","fence":{...},"outside":false}`.
+- **Nothing stored on the board:** the app publishes name, area, fence and recipients **retained** on `rastreador/<id>/config`; the broker hands it over on every connection and the board keeps it in memory. Changing a team's phone or the supervision list in the app is enough.
+- **Positions checked:** every GPS fix and every position received on its `pos` topic (publishing a position outside the area simulates an exit).
+- **Sending:** from the main loop, only with cellular registration; each recipient **once** – a retry (up to 5, 60 s apart) goes only to those that did not get it. Result on `ack` (`cmd: sms`): `ok`, `partial` (some recipients) or `failed`, with the numbers masked (`***4051, ***3033`).
+
+### 5.16 Network settings from the app (remote setup)
+
+Broker (host, port, user, password, TLS, certificate), Wi-Fi and APN are sent by the app on `rastreador/<id>/setup` (retained) and kept in the board flash (NVS). `secrets.h` is only the factory default.
+
+1. The board ignores a version `v` it already applied or one that already failed (`failedVersion`, kept in NVS, so a retained copy is never retried).
+2. Changes that do not affect the connection in use are **saved** (`ok`, "saved (used on the next Wi-Fi/4G connection)").
+3. Otherwise it answers `applying`, reconnects with the new settings and, once connected, saves them and answers `ok` – on the **new** broker when the broker changed.
+4. **Safety net:** if it cannot connect within **2 minutes**, it restores the previous settings, reconnects and answers `rolled_back`.
+5. Every result is also sent by SMS (5.15). The app clears the retained setup once the board confirms (it holds passwords).
+
+### 5.17 Outputs and ports
+
+Relays, sirens, LEDs… are connected **once** to free GPIOs and then configured from the app:
+
+- Allowed GPIOs: **17, 18, 19, 21, 22, 23, 32, 33**; the others are reserved (boot strapping, modem UART, PWRKEY, reset…) and refused.
+- Up to **8 outputs**, each with name, pin, active-low (relay modules), on/off commands and an optional automatic shutoff (`pulse_s`).
+- The list comes retained on `outputs`; the board validates it and reports `io` (state) and `ports` (free, used and reserved GPIOs) – the app shows this map per board.
+- Factory list (until the app sends one): **LED** on GPIO 33 (active low) and **Motor** on GPIO 17. Every output starts off.
+
+### 5.18 Certificates
+
+- The firmware carries 6 root certificates (Mozilla list via `certifi` 2026.11.20): **ISRG Root X1** and **X2** (Let's Encrypt – HiveMQ Cloud, most self-hosted brokers), **DigiCert Global Root G2**, **Amazon Root CA 1**, **GTS Root R1** and **USERTrust RSA**.
+- Over Wi-Fi the whole bundle is used at once. Over 4G each root is a modem file; the board starts with the root that worked last and, when a connection fails, tries the next one (every root at least once per connection round).
+- A broker with its own authority: the app sends the root certificate (PEM, up to 3900 bytes) with the setup (`mqtt.ca`); it replaces the bundle until the app sends `"ca":""`.
 
 ---
 
@@ -542,15 +592,16 @@ The device sends SMS through its own SIM (Vivo, TIM or Claro), **without the app
 | `get_it` | dependency injection (global + per screen) |
 | `go_router` | navigation built from the screen modules |
 | `flutter_bloc` / `equatable` | controllers (Cubit) and value equality |
-| `mqtt_client` | MQTT client (TLS) |
+| `mqtt_client` | MQTT client (TLS, own certificate optional) |
+| `flutter_secure_storage` | broker password and cloud key encrypted with the Android Keystore / iOS Keychain |
 | `flutter_map` / `latlong2` | tile map engine (used by the default provider) |
-| `sqflite` / `path` | local **SQLite** database (accounts and session) |
+| `sqflite` / `path` | local **SQLite** databases: accounts/session and the herd cache (animals, areas, teams) |
 | `crypto` | HMAC-SHA256 for PBKDF2 password hashing |
 | `shared_preferences` | settings stored on the device |
 | `lottie` | vector animations (4 original project animations) |
 | `flutter_animate` / `animations` | motion design: staggered entrances, micro-interactions, Material Motion transitions |
 | `flutter_native_splash` | native splash (Android 12+ and earlier, iOS) |
-| `http` | calls the alert service APIs (CallMeBot, Telegram, WhatsApp Cloud API) |
+| `http` | alert service APIs (CallMeBot, Telegram, WhatsApp Cloud API) and the cloud register (own API, Firebase, Supabase) |
 | `url_launcher` | opens WhatsApp and SMS links |
 | `bloc_test`, `flutter_test` | tests |
 
@@ -582,23 +633,23 @@ flowchart LR
 
 | Folder | Contents |
 |---|---|
-| `core/constants` | `AppConstants` (default topic, 500 m radius, 60 s offline threshold, 5 s monitor tick, splash duration), `StorageKeys` |
+| `core/constants` | `AppConstants` (topic root, 500 m default radius, **3 min** offline threshold, 15 s monitor tick, herd database), `StorageKeys` |
 | `core/errors` | `Result`, `Success`, `Failure` |
 | `core/logging` · `core/time` | `Logger` (`ConsoleLogger`, `SilentLogger`) · `Clock` |
 | `core/utils` | `GeoMath` (haversine), `TextValidators` (name, e-mail, password, strength), `PhoneNumber`, `SmsText` (plain-ASCII single SMS) |
 | `core/modules` | `PageModule` – the screen contract |
-| `domain/entities` | `GeoPoint`, `User`, `AppSettings`, `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `Geofence`, `TrackerEvent`, `AlertRecipient`, `DeviceConfig`, `DeviceAck` |
-| `domain/repositories` | contracts: `AuthRepository`, `TelemetryRepository`, `SettingsRepository`, `AlertService` (+ `AlertRecipientDiscovery`, `AlertsSentByDevice`), `PasswordHasher` |
-| `domain/services` | `GeofenceMonitor`, `OfflineWatchdog`, `PositionParser` strategies, `AlertServiceRegistry` |
-| `domain/usecases` | `auth/` (login, register, logout, restore session) · `telemetry/` (connect, disconnect, watch) · `monitoring/` (evaluate position, check silence, recenter, set radius, reset alerts) · `alerts/` (notify tracker event, send test alert, discover alert chat, publish device config, message formatter) · `settings/` (load, save) |
-| `data/datasources` | `local/` (SQLite users/session, shared_preferences) · `remote/` (MQTT client factory) · `device/` (SMS through the phone's SIM) |
-| `data/models` | `UserModel`, `SettingsModel` |
-| `data/repositories` | `LocalAuthRepository`, `MqttTelemetryRepository`, `PrefsSettingsRepository` |
-| `data/services` | `Pbkdf2PasswordHasher`; `alerts/` – the six `AlertService` implementations (6.9) |
+| `domain/entities` | `herd.dart` (`Tracker`, `Area`, `Team`, `UserAccess`, `OutputSpec`, `PortMap`, `DeviceInfo`, `TrackerLive`), `DeviceMessage` (info, status, position, ack, network report, ports), `NetworkReport`, `DeviceConfig`, `AppSettings` (`AppRole`, `DataSource`), `BrokerConfig`, `server_presets.dart` (`BrokerPreset`, `CloudProvider`), `CloudRegistryConfig`, `TrackerEvent`, `GeoPoint`, `Geofence`, `User`, `AlertRecipient`, `DeviceAck` |
+| `domain/repositories` | contracts: `TelemetryRepository` (+ `TelemetryRepositoryFactory`), `HerdRepository`, `HerdRegistry` (+ `RegistryChange`, `HerdRegistryOnBroker`, `CloudRegistryChecker`), `AuthRepository`, `SettingsRepository`, `AlertService`, `PasswordHasher` |
+| `domain/services` | `HerdMonitor` (area exits, returns and silence of every animal), `PositionParser` strategies, `AlertServiceRegistry` |
+| `domain/usecases` | `herd/` (load/save/remove animals, areas, teams; test the cloud register) · `telemetry/` (connect, disconnect, watch, send command, publish outputs, publish setup, follow devices) · `alerts/` (notify, test alert, discover chat, publish device config, message formatter) · `auth/` · `settings/` |
+| `data/datasources` | `local/` (SQLite users/session and herd, shared_preferences, `SecretStore` – encrypted) · `remote/` (MQTT client factory) · `device/` (SMS through the phone's SIM) |
+| `data/models` | `UserModel`, `SettingsModel`, `HerdJson` (register records) |
+| `data/repositories` | `MqttTelemetryRepository`, `SqliteHerdRepository`, `MqttHerdRegistry`, `CloudHerdRegistry` (own API, Firebase and Supabase backends), `SwitchableHerdRegistry`, `LocalAuthRepository`, `PrefsSettingsRepository` |
+| `data/services` | `Pbkdf2PasswordHasher`; `alerts/` – the six `AlertService` implementations (6.10) |
 | `presentation/di` | `injection.dart` – the **global** injection |
 | `presentation/navigation` | `Routes`, `AppRouter` (GoRouter), `AppNavigator` (safe navigation) |
-| `presentation/services` | app-wide services: `AuthSession`, `SettingsStore`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher`, `DeviceConfigSync` |
-| `presentation/shared` | design system: `theme/`, `animations/`, `map/`, `widgets/` |
+| `presentation/services` | app-wide services: `AuthSession`, `SettingsStore`, `TelemetrySession` (connection), `HerdSession` (the herd: animals, live data, areas, teams, users, supervision, outputs, events), `AccessSync` (profile of the signed-in person), `AlertDispatcher`, `DeviceConfigSync` (config of every board), `ServerMigration` (server switch) |
+| `presentation/shared` | design system: `theme/`, `animations/`, `map/` (`MapScene` with every animal and area), `herd/` (side menu, animal marker, tile, sheet and form), `widgets/` |
 | `presentation/pages/<screen>/` | one module per screen: `*_module.dart`, `*_injection.dart`, `*_controller.dart`, `*_page.dart`, `widgets/` |
 
 ### 6.3 Independent screens
@@ -617,11 +668,10 @@ abstract class PageModule {
 presentation/pages/home/
 ├── home_module.dart       implements PageModule (route + register)
 ├── home_injection.dart    registers HomeController in get_it
-├── home_controller.dart   Cubit: banner, map re-center, notices
+├── home_controller.dart   Cubit: banner, selected animal, focus and "fit the herd"
 ├── home_page.dart
-└── widgets/               map_layer, top_bar, map_actions, data_sheet, connect_cta,
-                           position_tiles, geofence_card, last_update_label,
-                           raw_message_line, alert_banner, map_markers, connection_pill
+└── widgets/               map_layer, top_bar (☰), herd_panel, connect_cta,
+                           alert_banner, connection_pill
 ```
 
 The global injection (`presentation/di/injection.dart`) registers core, data, use cases and the app-wide services, then calls `register` on every module of the list:
@@ -629,6 +679,7 @@ The global injection (`presentation/di/injection.dart`) registers core, data, us
 ```dart
 const List<PageModule> appModules = [
   SplashModule(), LoginModule(), RegisterModule(), HomeModule(), SettingsModule(),
+  HerdModule(), CommandsModule(), TeamsModule(), AreasModule(),
 ];
 ```
 
@@ -646,64 +697,93 @@ const List<PageModule> appModules = [
 ```mermaid
 flowchart LR
     NS["Native splash<br/>(logo)"] --> SP["/splash<br/>animated pin + brand"]
-    SP -- "remembered session" --> H["/home<br/>(map + sheet)"]
+    SP -- "remembered session" --> H["/home<br/>(map of the herd)"]
     SP -- "no session" --> L["/login"]
     L -- "Criar conta" --> R["/register"]
     R -- "success animation" --> H
     L -- "sign in" --> H
-    H -- "settings button" --> C["/settings"]
+    H -- "side menu" --> M["/herd · /commands · /teams · /areas"]
+    H -- "side menu" --> C["/settings"]
     C -- "Sair da conta" --> L
 ```
 
 - `AppRouter` builds the `GoRouter` from the routes declared by the modules.
 - `redirect`: without a session, private routes go to `/login`; with a session, `/login` and `/register` go to `/home` (when those screens exist).
-- Transitions (`BoviTransitions`): *fade through* (splash → login → home), horizontal *shared axis* (login ⇄ register) and vertical *shared axis* (home → settings).
+- Transitions (`BoviTransitions`): *fade through* (splash → login → home), horizontal *shared axis* (login ⇄ register and the menu screens) and vertical *shared axis* (home → settings).
+- The side menu (`AppDrawer`, ☰) shows only what the profile may use (6.9) and what exists (`context.canOpen`).
 - Screens call `context.goTo(Routes.home)` / `context.pushTo(Routes.settings)`; buttons that lead to a missing screen are hidden (`context.canOpen`).
 
 ### 6.5 Dependency injection (get_it)
 
 | Registered in | What |
 |---|---|
-| Global (`presentation/di/injection.dart`) | `Logger`, `Clock`; data sources and repositories; `GeofenceMonitor`, `OfflineWatchdog`; every use case; app-wide services (`SettingsStore`, `AuthSession`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher`), `AlertServiceRegistry`, `MapProviderRegistry`, `AppNavigator`, `AppRouter` |
+| Global (`presentation/di/injection.dart`) | `Logger`, `Clock`; data sources and repositories (MQTT, herd SQLite, registers, `SecretStore`); `TelemetryRepositoryFactory` (second connection for the server switch) and `HerdRegistryOnBroker`; `HerdMonitor`; every use case; app-wide services (`SettingsStore`, `AuthSession`, `TelemetrySession`, `HerdSession`, `AccessSync`, `AlertDispatcher`, `DeviceConfigSync`), `AlertServiceRegistry`, `MapProviderRegistry`, `AppNavigator`, `AppRouter` |
 | Per screen (`<screen>_injection.dart`) | the screen controller (`registerFactory`), created when the route is opened and closed with it |
 
-### 6.6 MQTT connection
+### 6.6 MQTT connection and server switch
 
 | Parameter | Value |
 |---|---|
-| Implementation | `MqttTelemetryRepository` (`MqttServerClient.withPort(host, clientId, 8883)`) |
-| Security | `secure = true`, `SecurityContext.defaultContext` (system certificates) |
-| Keep-alive / timeout | 20 s / 10 s |
-| Client ID | `<user>-app-<random code>`, fixed while the app runs (two phones with the same user do not kick each other out) |
-| Subscription | configured topic (default `rastreador`) and `<topic>/ack` (device SMS notices), QoS 0 |
+| Implementation | `MqttTelemetryRepository` (`mqtt_client`) |
+| Security | TLS with the phone's authorities, plus the broker's own certificate when given; TLS off only for a private-network broker |
+| Keep-alive / timeout | 20 s / 10 s, with a hard limit of 20 s for the whole connection (an address that does not resolve no longer hangs) |
+| Client ID | `<user>-app-<random code>` |
+| Subscriptions | `rastreador/+/{info,status,pos,ack,net,ports}` (an employee: only the boards of the team) and `rastreador/_registro/#` |
 
-**Connection rules:**
+- **Connecting** blocks the button (spinner); while **connected** only disconnecting is allowed. The "Sem conexão" card on the map connects directly with the saved server, for every profile.
+- **Broker password and cloud key** are kept **encrypted** on the phone (`flutter_secure_storage`); a password equal to the one in `secrets.dart` is not stored, so a new build's default applies.
 
-- **Connecting:** the button shows a spinner and is blocked; new requests are ignored (`TelemetrySession`).
-- **Connected:** connecting is blocked – only **disconnecting** is allowed; broker fields become read-only. To change the broker, disconnect, edit and connect again.
-- **Superseded connections:** every connection has a generation number; an old attempt that completes after being superseded is closed and events from old clients are ignored.
-- The app does **not** connect automatically on launch.
+**Server switch** (Ajustes → Servidor → **Trocar de servidor**, Admin). Ready-made settings (`BrokerPreset`) tell where each value is in the provider's console: **HiveMQ Cloud**, **EMQX Cloud**, **Mosquitto / servidor próprio** (root certificate optional) and **Outro broker MQTT** (TLS can be turned off). `ServerMigration` then moves the app **and the boards** without touching the animals:
 
-### 6.7 Geofence
+1. connects to the new server with a second client – a wrong address, password or certificate stops here and **nothing changes**;
+2. copies the shared register and every board's `config` and `outputs` to it;
+3. sends the new broker (`setup`, retained) to the boards over the current server and waits up to **4 min** for every **online** board to show up on the new server (any message from it);
+4. only then clears the old setups (they hold the new password) and switches the app.
 
-- **Rule:** `GeofenceMonitor` (domain service), applied app-wide by `TrackerMonitor`.
-- **Center:** the **first received position**, or at any time the **flag** button (home) / **Usar posição atual como centro** (settings).
-- **Radius:** 50 m to 5 km in the settings (default **500 m**; invalid values fall back to 500).
-- **Distance:** haversine (`GeoMath.distanceMeters`).
-- **Alert:** **one** `LeftGeofence` per exit; re-armed when the animal returns (`ReturnedToGeofence`), when the center changes or on every new connection.
-- **Drawing:** circle in real meters (`CircleLayer`), violet center marker and an animated radar marker that turn red when the animal is outside.
+If an online board reports `failed`/`rolled_back` or does not arrive, the switch is **undone**: boards already on the new server are sent back (not retained), pending setups are cleared and the app stays where it was. Offline boards keep the retained setup on the old server and move when they come back. The 4-min wait is longer than the board's 2-min safety net, so every board has decided when it ends.
 
-### 6.8 Offline alert
+### 6.7 The herd: animals, areas and monitoring
 
-- `OfflineWatchdog` is evaluated every **5 s** while connected.
-- After **60 s** without a valid position it raises **one** `TrackerOffline` (with the last known location); a new position or connection re-arms it.
+- **Discovery:** any board publishing `info`/`status` that is not in the herd shows up as **"Nova placa encontrada"** (manager/Admin). **Adicionar** opens a form: name, color and area (an existing one, or a **new area here** from the board's position, with name and radius).
+- **Areas (pastures):** name, center and radius (50 m–5 km); the center comes from an animal's position. Each animal belongs to at most one area.
+- **Monitoring** (`HerdMonitor`, domain): one `LeftGeofence` per exit and `ReturnedToGeofence` per return, per animal; `TrackerOffline` after **3 min** without positions or when the broker publishes the board's last will. Events carry the animal and area names.
+- **Status of an animal:** *Na área*, *Fora da área*, *Sem sinal*, *Aguardando posição*; *Conectada* (online, no position yet) and *Sem área*.
+- **Commands:** outputs per board (Comandos), `statusRede` (the report shows up on the animal's sheet: carrier, APN, signal, Wi-Fi, SMS recipients, server) and `testeSms`.
 
-### 6.9 Alerts (in-app and selectable service)
+### 6.8 Shared register and where the data lives
 
-- `TrackerMonitor` publishes the events; the home screen shows an **animated banner** (Lottie, haptics, shake) that disappears after 8 s or when swiped up.
-- `AlertDispatcher` (app-wide) sends every alert event (`LeftGeofence`, `TrackerOffline`) through `NotifyTrackerEvent`, which picks the service chosen in **Configurações → Alertas** from `AlertServiceRegistry`, checks the fields that service requires and calls `AlertService.send`.
-- Each alert goes out **once** per event (re-armed as described in 6.7 and 6.8). Delivery problems show up as a snackbar.
-- **Enviar teste** (settings) sends a test message through the selected service.
+Animals, areas, teams, users and the supervision phones are shared by every phone through a `HerdRegistry`, chosen in Ajustes → Servidor → **Onde ficam os dados do rebanho** (Admin):
+
+| Option | How | Setup |
+|---|---|---|
+| **No MQTT** (default) | retained records on `rastreador/_registro/<kind>/<id>` | none |
+| **Nuvem – API própria** | `GET {base}/herd` → `{"animais":[..],"areas":[..],"equipes":[..],"usuarios":[..],"ajustes":[..]}`; `PUT`/`DELETE {base}/{kind}/{id}`; `Authorization: Bearer <key>` | any server implementing the contract |
+| **Nuvem – Firebase Realtime Database** | `{url}/bovitrace/{kind}/{key}.json?auth=<key>` (e-mails stored with `,` in place of `.`) | database URL + database secret or token |
+| **Nuvem – Supabase** | table `bovitrace_registro (kind text, id text, data jsonb not null, primary key (kind, id))` through PostgREST (`apikey` + `Bearer`, upsert with `Prefer: resolution=merge-duplicates`) | project URL + API key; create the table in the SQL editor |
+
+**Testar** reads the register with the new settings first; **Copiar o cadastro e usar** switches and copies everything the phone has to the new place. The cloud is polled every 60 s. The boards are not involved: positions and commands always go through MQTT. Each phone also keeps a local SQLite copy, so the herd shows up offline; on every connection the records the register does not have are pushed (first use, offline edits).
+
+### 6.9 Profiles, teams and supervision phones
+
+| Action | Funcionário | Gestor | Admin |
+|---|:-:|:-:|:-:|
+| Map, herd list, alerts | own team only | all | all |
+| Switch outputs, network status, test SMS | ✅ (own team) | ✅ | ✅ |
+| Map service, own account | ✅ | ✅ | ✅ |
+| Add/edit/remove animals; areas; teams; outputs of the boards | – | ✅ | ✅ |
+| Alert service, general phone and **supervision phones** | – | ✅ | ✅ |
+| Board network (Wi-Fi, APN), MQTT server and server switch, where the data lives | – | – | ✅ |
+| **Users and profiles** | – | – | ✅ |
+
+- **Profiles** come from the shared register (`usuarios`, key = e-mail): `AccessSync` applies the record of the signed-in e-mail. The **first person of an empty register becomes the Admin**; someone not in the list stays as an employee without a team (sees no animals, "Aguardando liberação do administrador") until the Admin adds them. The only Admin cannot be removed or demoted. The password never leaves the person's phone.
+- **Teams** (Equipes): name, responsible and phone. Animals join a team by area ("Todos de uma área"), by quantity ("Os próximos animais sem equipe") or by selection in Rebanho. An employee's phone follows only the team's boards (subscriptions per board), which keeps big herds light.
+- **Supervision phones** (Ajustes → Alertas, up to 3): receive the SMS of **every** board. Each board gets, over the air, `[team phone (or the general phone), supervision…]`, repeats removed, at most 4 (`DeviceConfig.recipients`). Only manager/Admin phones publish the configs, and only after the register arrived (6 s after connecting), so a board never gets a half-built list.
+
+### 6.10 Alerts (in-app and selectable service)
+
+- `HerdSession` publishes the events of every animal; the home screen shows an **animated banner** with the animal and area names.
+- `AlertDispatcher` sends every alert event through `NotifyTrackerEvent`, which picks the service chosen in **Ajustes → Alertas**, checks the fields it requires and calls `AlertService.send`. With **SMS pelo rastreador** the boards send the SMS themselves (5.15) and the app only shows their acknowledgments ("Mimosa: a placa enviou o SMS de alerta (saiu da área) para ***4051, ***3033").
+- **Enviar teste** sends a test message through the selected service (for SMS pelo rastreador: `testeSms` to a connected board).
 
 **The `AlertService` contract** (`domain/repositories/alert_service.dart`):
 
@@ -730,7 +810,7 @@ Services that can find the recipient by themselves also implement `AlertRecipien
 | CallMeBot (`callmebot`) | automatic: `GET https://api.callmebot.com/whatsapp.php?phone=+<number>&text=…&apikey=…` | phone + personal key | free (personal use, not official) | each recipient activates CallMeBot once and pastes the key |
 | WhatsApp Cloud API – Meta (`whatsapp_cloud`) | automatic: `POST https://graph.facebook.com/v23.0/<phone-number-id>/messages` with an approved template; the alert text goes in the body variable `{{1}}` (line breaks become ` · `) | phone | paid per message | Meta Business account, dedicated number, approved template; credentials in `secrets.dart` |
 | Telegram bot (`telegram`) | automatic: `POST https://api.telegram.org/bot<token>/sendMessage` | chat id (**Detectar** reads it from `getUpdates`) | free | bot created with @BotFather; token in `secrets.dart` |
-| SMS by the tracker – board SIM (`device_sms`) | **the device sends it** (5.15): the app only publishes the recipient and the geofence, retained, on `<topic>/config` (`DeviceConfigSync`, whenever they change and on every connection); alerts work even with the app closed. "Enviar teste" publishes `{"text":…}` on `<topic>/sms`. The app does not send these alerts itself (`AlertsSentByDevice`) and shows the device's SMS acknowledgments as notices ("A placa enviou o SMS de alerta…") | phone | per the board SIM plan | none on the board: the number is never stored there |
+| SMS by the tracker – board SIM (`device_sms`) | **every board sends its own SMS** (5.15) to its team's phone (or the general phone) and the supervision phones; the app publishes them with name, area and fence, retained, on `rastreador/<id>/config` (`DeviceConfigSync`); alerts work even with the app closed. "Enviar teste" sends `testeSms` to a connected board. The app does not send these alerts itself (`AlertsSentByDevice`) | general phone; team and supervision phones | per the board SIM plan | none on the board |
 | SMS – phone SIM (`sms`) | automatic on Android through `SmsManager` (`MainActivity.kt`, channel `bovitrace/sms`), waiting for the "sent" report of every part; without the `SEND_SMS` permission, or on iPhone, opens the SMS app with the message ready | phone | per the phone's plan | the permission is requested once |
 
 Phone numbers keep digits only and must include the **country and area codes** (e.g. `5581999999999`); services that need it get the `+` prefix (`PhoneNumber.international`). Without the required field the app shows, e.g., "Defina o telefone de notificação para enviar alertas".
@@ -740,7 +820,7 @@ Phone numbers keep digits only and must include the **country and area codes** (
 Messages (user-facing, Portuguese):
 
 ```
-ALERTA: o tópico rastreador saiu da área de atuação.
+ALERTA: Mimosa saiu da área Pasto 1.
 Localização atual: latitude: ..., longitude: ...
 Centro da área: latitude: ..., longitude: ...
 Distância do centro: ... m
@@ -748,13 +828,13 @@ Raio configurado: ... m
 ```
 
 ```
-ALERTA: o tópico rastreador está desconectado.
+ALERTA: Mimosa está sem sinal.
 Última localização recebida: latitude: ..., longitude: ...
 ```
 
-### 6.10 Map services (provider-agnostic)
+### 6.11 Map services (provider-agnostic)
 
-The app does not depend on a specific map service. The contract is the abstract `MapProvider` (`presentation/shared/map`); the screen hands it a `MapScene` (position, geofence, markers, overlay padding) and the provider draws it.
+The app does not depend on a specific map service. The contract is the abstract `MapProvider` (`presentation/shared/map`); the screen hands it a `MapScene` (every animal with its color and status, every area, the focused animal, "fit the herd" requests, overlay padding) and the provider draws it.
 
 - **Tile services** (MapTiler, Mapbox, Esri, Thunderforest, Stadia…): just **extend `TileMapProvider`** with the URL, attribution and key.
 - **Other engines** (e.g. Google Maps): extend `MapProvider` and implement `buildMap`.
@@ -777,7 +857,7 @@ class MapTilerProvider extends TileMapProvider {
 
 The default `OpenStreetMapProvider` follows the OSM tile usage policy: visible attribution ("© OpenStreetMap contributors") kept above the bottom sheet, and an app identification header.
 
-### 6.11 Design system and motion design
+### 6.12 Design system and motion design
 
 `presentation/shared` holds the visual identity shared by every screen:
 
@@ -799,7 +879,7 @@ Original **Lottie** animations (`assets/lottie/`, generated by code, no third-pa
 | `success.json` | drawn circle + check – account created, back inside the geofence |
 | `alert.json` | pulsing ring with an exclamation mark – alert banner |
 
-### 6.12 Screens
+### 6.13 Screens
 
 | Screen | Content and motion |
 |---|---|
@@ -807,12 +887,14 @@ Original **Lottie** animations (`assets/lottie/`, generated by code, no third-pa
 | Animated splash | the pin drops (Lottie), the brand appears with a shimmer; the remembered session is restored meanwhile (≥ 2.6 s) |
 | Login | animated "aurora" background, Lottie pin, glass card with e-mail and password; the card shakes on error |
 | Register | name, e-mail, password with an **animated strength meter**, confirmation; per-field validation; success Lottie at the end |
-| Home | **full-screen** map; glass top bar with avatar (initials), greeting and **ONLINE/CONECTANDO/OFFLINE** pill; floating **set center** and **re-center** buttons; **draggable sheet** with "updated … ago", latitude/longitude, geofence card (inside/outside, distance, radius) and the latest raw message; "Sem conexão" card with the radar Lottie |
-| Settings | glass sections: **Conexão** (state, fields, connect/disconnect), **Cerca virtual** (radius slider), **Alertas** (service list, the fields that service needs and **Enviar teste**), **Mapa** (service) and **Conta** (user and sign-out) |
+| Home (Mapa) | **full-screen** map with every animal (colored marker with its name, red when outside, grey without signal) and every area; glass top bar with **☰**, greeting and **ONLINE/CONECTANDO/OFFLINE**; bottom panel with the **new boards** to add, the herd summary (*na área*, *fora*, *sem sinal*), **fit the herd** and **list** buttons; "Sem conexão" card with **Conectar** |
+| Rebanho | search by name or board, filters (*Todos*, *Fora da área*, *Sem sinal*, *Sem equipe*), new boards, and **long-press** to select several animals and put them in a team or area; tapping an animal opens its sheet: status, area, team, network, board/firmware, outputs (switches), network report, **Status da rede**, **SMS de teste**, **Editar**, **Remover** |
+| Comandos | board selector (opens on a board that reported its ports), **Neste animal / Em todo o rebanho**, the board's outputs with **Ligar/Desligar** (whole herd = every board with the same output), **+** to create an output on a free port (name, port, active-low, automatic shutoff), edit/remove, and the board's port map (free, used, reserved) |
+| Equipes | teams with responsible, phone and number of animals; **Nova equipe**; **Adicionar animais** (by area, the next N without a team, or by selection in Rebanho) |
+| Áreas | areas with radius and number of animals; **Nova área** (name, radius, center from an animal's position); edit/remove |
+| Ajustes | tabs by profile: **Servidor** (MQTT server, connect/disconnect, **Trocar de servidor**, where the data lives), **Placas** (Wi-Fi and APN sent over the air to every board, with each board's confirmation), **Alertas** (supervision phones, service, fields, **Enviar teste**), **Mapa**, **Conta** (own profile, **Usuários e perfis** for the Admin, sign-out) |
 
-Radius, alert service and its fields, and map service are **saved immediately**; broker data is saved when connecting. The broker password is never saved (section 7).
-
-### 6.13 Local accounts (SQLite)
+### 6.14 Local accounts (SQLite)
 
 - **Where:** `bovitrace.db` (SQLite, `sqflite`) in the app data folder; nothing is sent to servers.
 - **Tables:** `users(id, name, email UNIQUE, password_hash, salt, created_at)` and `session(id = 1, user_id, started_at)`.
@@ -821,20 +903,29 @@ Radius, alert service and its fields, and map service are **saved immediately**;
 - **Sign-in:** the same message ("E-mail ou senha incorretos") for unknown e-mail and wrong password.
 - **Session:** remembered until "Sair da conta".
 
-### 6.14 Build, tests and run
+### 6.15 Build, tests and run
 
 ```bash
 cd aplicativo
 cp lib/secrets.example.dart lib/secrets.dart   # and fill it in (section 7)
 flutter pub get
 flutter analyze                                # static analysis (no issues)
-flutter test                                   # 86 tests (unit + architecture)
+flutter test                                   # 117 tests (unit + architecture)
 dart run tool/check_page_removal.dart          # proves every screen can be removed
 flutter run                                    # phone connected over USB
 flutter build apk --release                    # Android APK
 ```
 
-Tests (`test/`, same tree as `lib/app`): position parsers, geofence and offline rules, alert messages, alert service registry and every alert service (HTTP calls simulated with `MockClient`, SMS gateway faked), PBKDF2 (reference vectors), local authentication (register, login, session, logout), `TelemetrySession` (repeated taps, connected guard, messages), `TrackerMonitor`, screen controllers, Lottie assets, map registry, plus `architecture/layer_dependencies_test.dart` and `architecture/page_isolation_test.dart`.
+Tests (`test/`, same tree as `lib/app`; shared fakes in `test/support/`): `HerdMonitor` rules, output command words, per-board topic parsing, port map, register records, `HerdSession` (discovery, events, register sync, employee scope, whole-herd commands, users and supervision, only-Admin guard, network report, status labels, SMS notices), `AccessSync` profiles, SMS recipients (`DeviceConfig.recipients`), cloud backends (Firebase, Supabase, own API with `MockClient`), network setup JSON, `ServerMigration` (refused server, happy path, rollback, early stop, offline boards), position parsers, every alert service, PBKDF2, local authentication, `TelemetrySession`, Lottie assets, map registry, plus the architecture tests.
+
+**Herd simulator** (`ferramentas/sim_rebanho.py`): N virtual boards speaking the v4 protocol (`info`, `status`, `pos`), some leaving the area or going silent:
+
+```bash
+uv run --with paho-mqtt --with truststore python ferramentas/sim_rebanho.py --secrets dispositivo/rastreador/secrets.h --count 20 --leave 2 --offline 1 --duration 1800
+uv run --with paho-mqtt --with truststore python ferramentas/sim_rebanho.py --secrets dispositivo/rastreador/secrets.h --count 20 --clean
+```
+
+The second line removes the simulator's retained messages.
 
 > Behind HTTPS inspection (corporate certificate), Gradle may fail with `PKIX path building failed`. Build with the Windows certificate store: `JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStoreType=Windows-ROOT`.
 
@@ -860,9 +951,9 @@ Credentials are **not in the repository**. Each part has a versioned template an
 #define MQTT_PASSWORD  "<password>"
 ```
 
-In the app, broker host, user and password start from `secrets.dart` and the topic starts as `rastreador`. Host, user, topic, radius, alert service, phone, alert key (CallMeBot), chat id (Telegram) and map service changed on screen are **saved on the device** (`shared_preferences`). The **broker password is never written**: it always comes from `secrets.dart` and, if changed on screen, lasts only while the app runs.
+In the app, broker host, user and password start from `secrets.dart` (factory defaults). Everything changed on screen is **saved on the device**: plain values in `shared_preferences`, and the **broker password and the cloud key encrypted** (`flutter_secure_storage`, Android Keystore). On the boards, `secrets.h` is also only the factory default: the app sends broker, Wi-Fi and APN over the air (5.16) and the board keeps them in its flash.
 
-App **user accounts** (sign-in) are local to each phone, stored in SQLite with PBKDF2-protected passwords (section 6.13); they are unrelated to the MQTT broker user.
+App **user accounts** (sign-in) are local to each phone, stored in SQLite with PBKDF2-protected passwords (section 6.14); they are unrelated to the MQTT broker user.
 
 ---
 
@@ -870,30 +961,31 @@ App **user accounts** (sign-in) are local to each phone, stored in SQLite with P
 
 ### 8.1 One-time preparation
 
-1. In HiveMQ Cloud, create (or reuse) the cluster and a user allowed to publish and subscribe to `rastreador`, `rastreador/ack` and `firstAttemptConnection`.
-2. Fill in `secrets.h` and `secrets.dart` (section 7).
-3. Insert a SIM with an active data plan (Vivo, TIM or Claro) and no PIN.
-4. Flash the firmware (5.14) and install the app (6.14).
+1. Create the MQTT broker (HiveMQ Cloud by default) and a user allowed to publish and subscribe to `rastreador/#`.
+2. Fill in `secrets.h` and `secrets.dart` (section 7) – they are only the factory defaults.
+3. Flash **the same firmware** on every board (5.14) and insert a SIM with an active data plan (Vivo, TIM or Claro) and no PIN.
+4. Install the app (6.15). The first person who signs in and connects becomes the **Admin**.
 
 ### 8.2 Daily use
 
-1. Power the device where it can see the sky (the first fix may take a few minutes).
-2. On the serial monitor (optional), check `4G connection up on <carrier>` (or `Wi-Fi connected`), `MQTT(S) connected to HiveMQ Cloud` (or `Wi-Fi MQTT connected`) and later `GPS has valid coordinates`.
-3. Open the app; the first time, tap **Criar conta** (afterwards the session is remembered).
-4. In **Configurações**, check the broker and topic, set the **radius**, choose the **alert service**, fill in its fields (e.g. phone with country code) and tap **Enviar teste**.
-5. Tap **CONECTAR**: the button shows a spinner and the state turns **ONLINE**.
-6. The first position becomes the geofence center; use the flag button to move it.
-7. Keep the app open: when the animal leaves the area or there is no data for 60 s, the banner appears and the alert goes out through the chosen service.
+1. Power the boards where they can see the sky (the first fix may take a few minutes).
+2. Open the app and tap **Conectar**. New boards show up as **"Nova placa encontrada"**: add each one (name, color, area).
+3. Create the **areas** (pastures) and the **teams** (responsible + phone) and put the animals in them (Rebanho: long-press to select several).
+4. In **Ajustes → Alertas**, choose **SMS pelo rastreador**, set the general phone and, if wanted, the **supervision phones**; the boards receive their recipients over the air.
+5. In **Ajustes → Conta → Usuários e perfis**, add every person who uses the app (e-mail, profile, team).
+6. Follow the herd on the map; alerts show up on screen and the boards send the SMS by themselves.
 
-### 8.3 Quick test without the device
+### 8.3 Quick test without boards
 
-With any MQTT client (e.g. the HiveMQ Cloud *Web Client*), publish to `rastreador`:
+Run the herd simulator (6.15), or publish by hand on any MQTT client:
 
 ```
-latitude: -7.5612345, longitude: -35.0012345
+rastreador/aa0000000001/info     {"id":"aa0000000001","model":"teste","fw":"4.0.0"}   (retained)
+rastreador/aa0000000001/status   {"online":true,"id":"aa0000000001"}                  (retained)
+rastreador/aa0000000001/pos      {"lat":-7.5806470,"lng":-35.0514603}
 ```
 
-The point shows up on the map. Publishing a coordinate farther than the radius triggers the leave-the-area alert. Publishing `ligarLed` turns the board LED on and returns an ACK on `rastreador/ack`. Publishing `statusRede` returns the network report on `rastreador/status`.
+The board shows up as new; after adding it, a position farther than its area's radius triggers the alert. On a real board, publishing `ligarLed` on its `cmd` turns the LED on (ACK on `ack`); `statusRede` returns the report on `net`.
 
 ---
 
@@ -908,18 +1000,23 @@ The point shows up on the map. Publishing a coordinate farther than the radius t
 | `Unknown SIM carrier` | SIM from a carrier not in `cfg::kApns` | add its MCC+MNC and APN to `cfg::kApns` |
 | `gprsConnect() failed` | wrong APN or plan without data | check the plan; adjust `cfg::kApns` for another carrier |
 | `Certificate upload failed` / `Root CA unavailable in the modem` | certificate could not be stored | restart; the firmware retries |
-| `CMQTTCONNECT returned an error` / `Wi-Fi MQTT failed. rc=...` | wrong broker credentials or address | check `secrets.h` and the HiveMQ user |
+| `+CMQTTCONNECT: 0,34` with every root certificate | TLS refused: the broker's authority is not in the bundle, or wrong address/port | send the broker's root certificate in the server switch (Mosquitto / Outro broker MQTT) |
+| `CMQTTCONNECT returned an error` / `Wi-Fi MQTT failed. rc=...` | wrong broker credentials or address | check the server in the app; a wrong remote setup rolls back by itself in 2 min |
+| setup `rolled_back` | the board could not connect with the new settings | check address, password, Wi-Fi or APN and send again |
 | `GNSS on, but no valid coordinates yet` | no fix | move to an open area; the cycle tries for ~5 min |
 | App stays **OFFLINE** | wrong connection data or no internet | check host, user and password; read the snackbar message |
 | **CONECTAR** button blocked | already connecting or connected | wait; to change the broker, tap **DESCONECTAR** first |
-| App receives no positions | topic differs from the device topic | use `rastreador` |
+| A board does not show up | board offline, or the phone belongs to an employee without that board's team | check its `status`; the Admin sets the employee's team |
+| "Aguardando liberação do administrador" | the e-mail is not in the user register | the Admin adds it in Ajustes → Conta → Usuários e perfis |
+| Server switch: "O servidor não respondeu" | wrong address or port | check the values in the provider's console; nothing was changed |
+| Server switch undone | an online board did not reach the new server | see the board list on the screen; check signal/certificate and try again |
 | WhatsApp does not open | empty phone or missing country code | enter the full number, e.g. `5581999999999` |
 | "Sem permissão de SMS" | the SMS permission was denied | allow it in Android Settings → Apps → BoviTrace → Permissions → SMS; meanwhile the SMS app opens with the message |
 | "O SMS não foi enviado" | no SIM, no signal or no credit | check the phone's SIM and plan |
 | "Chave do CallMeBot inválida" | wrong or missing activation | activate CallMeBot again and paste the new key |
 | Telegram: "chat not found" / "Nenhuma mensagem encontrada" | the recipient never wrote to the bot | send /start to the bot and tap **Detectar** |
 | Telegram or WhatsApp Cloud API greyed out | credentials missing in `secrets.dart` | fill them in and rebuild the app |
-| Map falls back to OpenStreetMap | chosen service has no key | set the key in `secrets.dart` and in the provider (6.10) |
+| Map falls back to OpenStreetMap | chosen service has no key | set the key in `secrets.dart` and in the provider (6.11) |
 | Forgot the app account password | accounts are local, no recovery | clear the app data (Android Settings → Apps → BoviTrace → Storage) and create a new account |
 
 Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.md`.
@@ -928,32 +1025,29 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 
 ## 10. Known limitations
 
-- **Alerts need the app open** – except **SMS by the tracker**, which the device checks and sends by itself. The other services run in the app; there is no server or background service yet.
-- **WhatsApp Cloud API token inside the app:** acceptable for the prototype; for production, move that service to a server and keep the token there.
-- **CallMeBot** is free but not official and does not guarantee delivery; use it for tests and classes.
-- **Device SMS:** plain ASCII, one SMS (160 characters); sent only with cellular registration. The "no data for 60 s" alert still comes only from the app (a silent device cannot warn).
-- **Broker access = alert control:** anyone with the HiveMQ credentials can change `rastreador/config` or publish positions (and trigger SMS); keep the credentials private.
-- **No dedicated tamper sensor:** tampering is inferred from the lack of data (60 s).
-- **One tracker at a time:** the app follows one topic; there is no route history.
-- **Offline threshold vs. device cadence:** the app's 60 s threshold is close to the publishing interval (~60 s + fix time), which may cause false offline alerts when the fix is slow.
-- **Power:** the firmware does not read the battery nor uses power-saving modes; GNSS is powered up every cycle.
-- **Legacy outputs:** `ligarMotor`/`ligarLed` (GPIO 17 and 33) come from a previous project and have no tracking function.
+- **Register on MQTT:** anyone with the broker credentials can, technically, change the shared register (and the profiles) outside the app; profiles prevent misuse **in the app**. Full enforcement needs a cloud server that checks permissions (6.8).
+- **Brokers:** only brokers with user/password and free topics; AWS IoT Core and Azure need a certificate per device (not supported).
+- **Supervision:** up to 4 SMS recipients per board; each recipient is one more SMS on the board's SIM.
+- **Alerts through the app's services** (WhatsApp, Telegram…) need the app open; **SMS pelo rastreador** works with it closed. The "sem sinal" alert comes only from the app (a silent board cannot warn).
+- **WhatsApp Cloud API token inside the app:** acceptable for the prototype; move it to a server for production.
+- **Device SMS:** plain ASCII, one SMS (160 characters); sent only with cellular registration.
+- **No dedicated tamper sensor:** tampering is inferred from the lack of data (3 min) or the last will.
+- **Scale:** tested with 21 boards (1 real + 20 simulated). For very large herds (thousands of boards), use a dedicated broker plan or cluster and the cloud register; employees already receive only their team's boards.
+- **Power:** the firmware does not read the battery nor uses power-saving modes.
 - **App identity:** the Android package is still `com.example.app`.
-- **Local accounts:** app accounts exist only on the phone, with no sync or password recovery.
+- **Local accounts:** sign-in accounts exist only on each phone (no password recovery); the profile comes from the register by e-mail.
 - **Manual connection:** the app does not connect to the broker automatically on launch.
-- **Broker:** the **HiveMQ Cloud Serverless** plan used by the prototype will be **retired by HiveMQ on December 31, 2026**; migrate to another MQTT broker and update `secrets.h` and `secrets.dart`.
+- **Broker plan:** HiveMQ Cloud Serverless is free with limits (connections and traffic); check the plan before scaling.
 
 ---
 
 ## 11. Next steps
 
 1. **Second stage:** adapt the device into an ear tag and fit it to the animal with specialized technical staff.
-2. Server that monitors 24 h and sends the other alerts with the same `AlertService` contract; a dedicated tamper sensor.
-3. Battery reading (`BOARD_BAT_ADC_PIN` on the T-A7670) and power saving, for autonomy tests.
+2. Cloud server with permission checks (profiles enforced server-side), 24 h monitoring and the app's alerts from the server.
+3. Battery reading and power saving, for autonomy tests; route history.
 4. 3D-printed enclosure and replication on the T-A7670SA boards.
-5. App with several animals, route history and background notifications.
-6. MQTT broker migration (HiveMQ Cloud Serverless ends on December 31, 2026).
-7. Field tests with local farmers.
+5. Field tests with local farmers.
 
 ---
 
@@ -972,6 +1066,7 @@ This README and the [User Manual](USER_MANUAL.md) describe the code **exactly as
 | v3.2 | 12/2026 | selectable alert service through the `AlertService` contract and `AlertServiceRegistry`: WhatsApp (open chat), CallMeBot, WhatsApp Cloud API (Meta), Telegram bot and SMS through the phone's SIM (native Android channel); **Enviar teste** and Telegram chat detection in the settings; 80 tests |
 | v3.3 | 12/2026 | firmware: APN chosen from the SIM IMSI (no more trying every carrier), Claro APN updated to `claro.com.br`, registration wait of 120 s with the radio restarted only after 60 s without signal; new `statusRede` command with the network report on `rastreador/status` |
 | v3.4 | 12/2026 | SMS sent by the device through its own SIM: 4G-connected notice, geofence alert checked by the device with its GPS (works with the app closed) and test SMS; recipient and geofence handed over by the app, retained on `rastreador/config` (nothing stored on the board); positions on the topic go through the device's geofence (simulation); no MQTT reception lost over 4G (bytes read by other AT commands reach the parser; receptions queued); app: **SMS pelo rastreador** service, `DeviceConfigSync` and notices for the device's SMS; 86 tests |
+| v4.0 | 12/2026 | **1 or N boards with one firmware**: identity from the chip, topics per board (`rastreador/<id>/…`), presence with last will; broker, Wi-Fi and APN sent from the app with a 2-min rollback; configurable outputs with automatic shutoff and the board's port map; SMS to up to 4 recipients (team + supervision), retried per recipient; 6 root certificates (one modem file each, rotated on failure) or a certificate from the app; TLS and port configurable; 6 KB messages. App: map with the whole herd, side menu, Rebanho, Comandos, Equipes and Áreas screens; discovery of new boards; profiles Admin/Gestor/Funcionário from a shared register (MQTT, own API, Firebase or Supabase); supervision phones; guided server switch (HiveMQ, EMQX, Mosquitto, other) that moves the boards first and undoes everything if one fails; broker password and cloud key encrypted; network report on the animal's sheet; herd simulator; 117 tests |
 
 ---
 

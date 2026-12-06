@@ -48,7 +48,8 @@ class DiscoveringService extends RecordingService implements AlertRecipientDisco
 
 void main() {
   const left = LeftGeofence(
-    trackerId: 'rastreador',
+    trackerId: 'c82e183cf3c4',
+    trackerName: 'rastreador',
     position: GeoPoint(-7.57, -35.002),
     center: GeoPoint(-7.5609, -35.002),
     distanceMeters: 1012.34,
@@ -57,7 +58,7 @@ void main() {
 
   test('left-geofence message', () {
     final text = const AlertMessageFormatter().format(left)!;
-    expect(text, startsWith('ALERTA: o tópico rastreador saiu da área de atuação.'));
+    expect(text, startsWith('ALERTA: rastreador saiu da área.'));
     expect(text, contains('Distância do centro: 1012.3 m'));
   });
 

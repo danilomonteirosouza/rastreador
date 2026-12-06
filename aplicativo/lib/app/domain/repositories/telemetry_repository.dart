@@ -1,23 +1,31 @@
 import 'package:app/app/core/errors/result.dart';
 import 'package:app/app/domain/entities/broker_config.dart';
 import 'package:app/app/domain/entities/connection_status.dart';
-import 'package:app/app/domain/entities/device_ack.dart';
-import 'package:app/app/domain/entities/telemetry_message.dart';
+import 'package:app/app/domain/entities/device_message.dart';
 
-/// Telemetry source contract (currently MQTT).
+/// Creates an extra, independent broker connection (used to check and prepare
+/// a new server before switching to it).
+typedef TelemetryRepositoryFactory = TelemetryRepository Function();
+
+/// Telemetry source contract (currently MQTT): every board talks on
+/// `<root>/<device id>/<channel>`.
 abstract interface class TelemetryRepository {
   /// Connection state changes.
   Stream<ConnectionStatus> get status;
 
-  /// Messages received on the subscribed topic.
-  Stream<TelemetryMessage> get messages;
+  /// Messages of every board (info, status, positions, acks, network reports, ports).
+  Stream<DeviceMessage> get deviceMessages;
 
-  /// Device acknowledgments received on `<topic>/ack` (e.g. SMS sent by the device).
-  Stream<DeviceAck> get acks;
+  /// Records of the shared register kept on the broker (`<root>/_registro/...`).
+  Stream<RegistryRecord> get registryRecords;
+
+  /// Receives only these boards (an employee's team) instead of every board;
+  /// `null` = every board. Applied now and on every new connection.
+  Future<void> followDevices(Set<String>? deviceIds);
 
   ConnectionStatus get currentStatus;
 
-  /// Connects and subscribes to the topic of [config].
+  /// Connects and subscribes to the channels of every board under the root of [config].
   Future<Result<void>> connect(BrokerConfig config);
 
   Future<void> disconnect();

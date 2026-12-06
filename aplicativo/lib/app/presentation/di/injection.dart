@@ -2,12 +2,20 @@ import 'package:app/app/core/constants/app_constants.dart';
 import 'package:app/app/core/logging/logger.dart';
 import 'package:app/app/core/modules/page_module.dart';
 import 'package:app/app/core/time/clock.dart';
+import 'package:app/app/core/errors/result.dart';
 import 'package:app/app/data/datasources/local/auth_local_datasource.dart';
+import 'package:app/app/data/datasources/local/herd_local_datasource.dart';
+import 'package:app/app/data/datasources/local/secret_store.dart';
 import 'package:app/app/data/datasources/local/settings_local_datasource.dart';
 import 'package:app/app/data/datasources/local/sqflite_auth_datasource.dart';
+import 'package:app/app/data/repositories/cloud_herd_registry.dart';
+import 'package:app/app/domain/entities/cloud_registry_config.dart';
 import 'package:app/app/data/repositories/local_auth_repository.dart';
+import 'package:app/app/data/repositories/mqtt_herd_registry.dart';
 import 'package:app/app/data/repositories/mqtt_telemetry_repository.dart';
 import 'package:app/app/data/repositories/prefs_settings_repository.dart';
+import 'package:app/app/data/repositories/sqlite_herd_repository.dart';
+import 'package:app/app/data/repositories/switchable_herd_registry.dart';
 import 'package:app/app/data/services/pbkdf2_password_hasher.dart';
 import 'package:app/app/data/services/alerts/callmebot_alert_service.dart';
 import 'package:app/app/data/services/alerts/device_sms_alert_service.dart';
@@ -17,12 +25,13 @@ import 'package:app/app/data/services/alerts/whatsapp_cloud_alert_service.dart';
 import 'package:app/app/data/services/alerts/whatsapp_link_alert_service.dart';
 import 'package:app/app/domain/entities/app_settings.dart';
 import 'package:app/app/domain/repositories/auth_repository.dart';
+import 'package:app/app/domain/repositories/herd_registry.dart';
+import 'package:app/app/domain/repositories/herd_repository.dart';
 import 'package:app/app/domain/repositories/password_hasher.dart';
 import 'package:app/app/domain/repositories/settings_repository.dart';
 import 'package:app/app/domain/repositories/telemetry_repository.dart';
 import 'package:app/app/domain/services/alert_service_registry.dart';
-import 'package:app/app/domain/services/geofence_monitor.dart';
-import 'package:app/app/domain/services/offline_watchdog.dart';
+import 'package:app/app/domain/services/herd_monitor.dart';
 import 'package:app/app/domain/services/position_parser.dart';
 import 'package:app/app/domain/usecases/alerts/discover_alert_chat.dart';
 import 'package:app/app/domain/usecases/alerts/notify_tracker_event.dart';
@@ -32,28 +41,33 @@ import 'package:app/app/domain/usecases/auth/login_user.dart';
 import 'package:app/app/domain/usecases/auth/logout_user.dart';
 import 'package:app/app/domain/usecases/auth/register_user.dart';
 import 'package:app/app/domain/usecases/auth/restore_session.dart';
-import 'package:app/app/domain/usecases/monitoring/check_tracker_silence.dart';
-import 'package:app/app/domain/usecases/monitoring/configure_geofence.dart';
-import 'package:app/app/domain/usecases/monitoring/evaluate_position.dart';
-import 'package:app/app/domain/usecases/monitoring/recenter_geofence.dart';
+import 'package:app/app/domain/usecases/herd/manage_herd.dart';
+import 'package:app/app/domain/usecases/herd/test_cloud_registry.dart';
 import 'package:app/app/domain/usecases/settings/load_settings.dart';
 import 'package:app/app/domain/usecases/settings/save_settings.dart';
 import 'package:app/app/domain/usecases/telemetry/connect_to_broker.dart';
 import 'package:app/app/domain/usecases/telemetry/disconnect_from_broker.dart';
+import 'package:app/app/domain/usecases/telemetry/device_outputs.dart';
+import 'package:app/app/domain/usecases/telemetry/send_device_command.dart';
 import 'package:app/app/domain/usecases/telemetry/watch_telemetry.dart';
 import 'package:app/app/presentation/navigation/app_navigator.dart';
 import 'package:app/app/presentation/navigation/app_router.dart';
+import 'package:app/app/presentation/pages/areas/areas_module.dart';
+import 'package:app/app/presentation/pages/commands/commands_module.dart';
+import 'package:app/app/presentation/pages/herd/herd_module.dart';
 import 'package:app/app/presentation/pages/home/home_module.dart';
 import 'package:app/app/presentation/pages/login/login_module.dart';
 import 'package:app/app/presentation/pages/register/register_module.dart';
 import 'package:app/app/presentation/pages/settings/settings_module.dart';
 import 'package:app/app/presentation/pages/splash/splash_module.dart';
+import 'package:app/app/presentation/pages/teams/teams_module.dart';
+import 'package:app/app/presentation/services/access_sync.dart';
 import 'package:app/app/presentation/services/alert_dispatcher.dart';
 import 'package:app/app/presentation/services/auth_session.dart';
 import 'package:app/app/presentation/services/device_config_sync.dart';
+import 'package:app/app/presentation/services/herd_session.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/services/telemetry_session.dart';
-import 'package:app/app/presentation/services/tracker_monitor.dart';
 import 'package:app/app/presentation/shared/map/map_provider_registry.dart';
 import 'package:app/app/presentation/shared/map/open_street_map_provider.dart';
 import 'package:app/secrets.dart';
@@ -69,6 +83,10 @@ const List<PageModule> appModules = [
   RegisterModule(),
   HomeModule(),
   SettingsModule(),
+  HerdModule(),
+  CommandsModule(),
+  TeamsModule(),
+  AreasModule(),
 ];
 
 /// Global dependency injection: core, data, domain and the app-wide services;
@@ -97,10 +115,33 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     ..registerLazySingleton<AuthRepository>(
         () => LocalAuthRepository(dataSource: getIt(), hasher: getIt(), logger: getIt(), clock: getIt()))
     ..registerLazySingleton(SettingsLocalDataSource.new)
-    ..registerLazySingleton<SettingsRepository>(() => PrefsSettingsRepository(defaults: defaults, dataSource: getIt()))
+    ..registerLazySingleton<SecretStore>(SecureSecretStore.new)
+    ..registerLazySingleton<SettingsRepository>(
+        () => PrefsSettingsRepository(defaults: defaults, dataSource: getIt(), secrets: getIt()))
     ..registerLazySingleton<PositionParser>(CompositePositionParser.standard)
     ..registerLazySingleton<TelemetryRepository>(
         () => MqttTelemetryRepository(parser: getIt(), logger: getIt(), clock: getIt()))
+    // A second, independent connection (checks a new server before switching).
+    ..registerSingleton<TelemetryRepositoryFactory>(
+        () => MqttTelemetryRepository(parser: getIt(), logger: getIt(), clock: getIt()))
+    ..registerLazySingleton<HerdLocalDataSource>(SqfliteHerdDataSource.new)
+    ..registerLazySingleton<HerdRepository>(() => SqliteHerdRepository(getIt()))
+    // Shared register: the MQTT broker (default) or a cloud server, chosen in Ajustes.
+    ..registerLazySingleton(() => CloudHerdRegistry(
+          config: () => CloudRegistryConfig(
+            baseUrl: getIt<SettingsStore>().state.cloudUrl,
+            token: getIt<SettingsStore>().state.cloudToken,
+            provider: getIt<SettingsStore>().state.cloudProvider,
+          ),
+          logger: getIt(),
+        ))
+    ..registerLazySingleton<CloudRegistryChecker>(() => getIt<CloudHerdRegistry>())
+    ..registerSingleton<HerdRegistryOnBroker>((telemetry, root) => MqttHerdRegistry(telemetry: telemetry, root: () => root))
+    ..registerLazySingleton<HerdRegistry>(() => SwitchableHerdRegistry(
+          mqtt: MqttHerdRegistry(telemetry: getIt(), root: () => getIt<SettingsStore>().state.topic),
+          cloud: getIt(),
+          useCloud: () => getIt<SettingsStore>().state.dataSource == DataSource.cloud,
+        ))
     // Available alert services. To add one, implement AlertService in
     // data/services/alerts/ and list it here.
     ..registerLazySingleton(() => AlertServiceRegistry(
@@ -117,15 +158,14 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
             ),
             TelegramAlertService(botToken: kTelegramBotToken),
             const SmsAlertService(),
-            DeviceSmsAlertService(repository: getIt(), baseTopic: () => getIt<SettingsStore>().state.topic),
+            DeviceSmsAlertService(requestTest: _requestDeviceTestSms),
           ],
           defaultId: WhatsAppLinkAlertService.serviceId,
         ));
 
   // ---------------------------------------------------------------- domain
   getIt
-    ..registerLazySingleton(GeofenceMonitor.new)
-    ..registerLazySingleton(OfflineWatchdog.new)
+    ..registerLazySingleton(HerdMonitor.new)
     ..registerFactory(() => LoginUser(getIt()))
     ..registerFactory(() => RegisterUser(getIt()))
     ..registerFactory(() => LogoutUser(getIt()))
@@ -135,15 +175,22 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     ..registerFactory(() => ConnectToBroker(getIt()))
     ..registerFactory(() => DisconnectFromBroker(getIt()))
     ..registerFactory(() => WatchTelemetry(getIt()))
-    ..registerFactory(() => EvaluatePosition(getIt(), getIt()))
-    ..registerFactory(() => CheckTrackerSilence(getIt(), getIt()))
-    ..registerFactory(() => RecenterGeofence(getIt()))
-    ..registerFactory(() => SetGeofenceRadius(getIt()))
-    ..registerFactory(() => ResetMonitoringAlerts(getIt(), getIt()))
+    ..registerFactory(() => SendDeviceCommand(getIt()))
+    ..registerFactory(() => LoadHerd(getIt()))
+    ..registerFactory(() => SaveTracker(getIt()))
+    ..registerFactory(() => RemoveTracker(getIt()))
+    ..registerFactory(() => SaveArea(getIt()))
+    ..registerFactory(() => RemoveArea(getIt()))
+    ..registerFactory(() => SaveTeam(getIt()))
+    ..registerFactory(() => RemoveTeam(getIt()))
+    ..registerFactory(() => PublishOutputs(getIt()))
+    ..registerFactory(() => PublishSetup(getIt()))
+    ..registerFactory(() => FollowDevices(getIt()))
     ..registerFactory(() => NotifyTrackerEvent(registry: getIt(), logger: getIt()))
     ..registerFactory(() => SendTestAlert(registry: getIt(), logger: getIt()))
     ..registerFactory(() => DiscoverAlertChat(getIt()))
-    ..registerFactory(() => PublishDeviceConfig(getIt()));
+    ..registerFactory(() => PublishDeviceConfig(getIt()))
+    ..registerFactory(() => TestCloudRegistry(getIt()));
 
   // ---------------------------------------------------------------- app-wide services
   final settings = SettingsStore(initial: defaults, loadSettings: getIt(), saveSettings: getIt());
@@ -161,22 +208,34 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
       disconnectFromBroker: getIt(),
       watchTelemetry: getIt(),
     ));
-  getIt.registerSingleton(TrackerMonitor(
+  final herd = HerdSession(
+    watchTelemetry: getIt(),
     telemetry: getIt(),
+    loadHerd: getIt(),
+    saveTracker: getIt(),
+    removeTracker: getIt(),
+    saveArea: getIt(),
+    removeArea: getIt(),
+    saveTeam: getIt(),
+    removeTeam: getIt(),
+    sendCommand: getIt(),
+    publishOutputs: getIt(),
+    publishSetup: getIt(),
+    followDevices: getIt(),
+    registry: getIt(),
     settings: getIt(),
-    geofence: getIt(),
-    evaluatePosition: getIt(),
-    checkTrackerSilence: getIt(),
-    recenterGeofence: getIt(),
-    setGeofenceRadius: getIt(),
-    resetAlerts: getIt(),
-  ));
+    monitor: getIt(),
+    clock: getIt(),
+  );
+  await herd.load();
   getIt
-    ..registerSingleton(AlertDispatcher(monitor: getIt(), settings: getIt(), notifyTrackerEvent: getIt()))
+    ..registerSingleton(herd)
+    ..registerSingleton(AlertDispatcher(herd: getIt(), settings: getIt(), notifyTrackerEvent: getIt()))
+    ..registerSingleton(AccessSync(auth: getIt(), herd: getIt(), settings: getIt(), logger: getIt()))
     ..registerSingleton(DeviceConfigSync(
       settings: getIt(),
       telemetry: getIt(),
-      monitor: getIt(),
+      herd: getIt(),
       registry: getIt(),
       publishDeviceConfig: getIt(),
       logger: getIt(),
@@ -196,4 +255,16 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
   getIt
     ..registerSingleton(navigator)
     ..registerSingleton(AppRouter(modules: modules, auth: getIt(), navigator: navigator));
+}
+
+/// "Enviar teste" of the "SMS pelo rastreador" service: asks the first
+/// connected animal's board to send a test SMS.
+Future<Result<void>> _requestDeviceTestSms() async {
+  final herd = getIt<HerdSession>().state;
+  for (final t in herd.trackers) {
+    if (t.health != TrackerHealth.silent && t.live.online == true) {
+      return getIt<HerdSession>().sendCommand(t.id, 'testeSms');
+    }
+  }
+  return const Failure('nenhuma placa do rebanho está conectada agora');
 }

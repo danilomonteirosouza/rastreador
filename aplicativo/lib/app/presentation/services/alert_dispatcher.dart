@@ -5,18 +5,18 @@ import 'package:app/app/domain/entities/alert_recipient.dart';
 import 'package:app/app/domain/entities/tracker_event.dart';
 import 'package:app/app/domain/usecases/alerts/notify_tracker_event.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
-import 'package:app/app/presentation/services/tracker_monitor.dart';
+import 'package:app/app/presentation/services/herd_session.dart';
 
-/// Sends every tracker event through the selected alert service, for the whole app.
+/// Sends the events of every animal through the selected alert service, for the whole app.
 /// Delivery problems are published on [failures] for screens to display.
 class AlertDispatcher {
   AlertDispatcher({
-    required TrackerMonitor monitor,
+    required HerdSession herd,
     required SettingsStore settings,
     required NotifyTrackerEvent notifyTrackerEvent,
   })  : _settings = settings,
         _notify = notifyTrackerEvent {
-    _subscription = monitor.events.listen(_dispatch);
+    _subscription = herd.events.listen(_dispatch);
   }
 
   final SettingsStore _settings;

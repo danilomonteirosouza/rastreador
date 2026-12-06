@@ -17,6 +17,20 @@ abstract final class BoviColors {
   static const glass = Color(0x1AFFFFFF);
   static const glassBorder = Color(0x33FFFFFF);
 
+  /// Animal colors (markers and cards), chosen when an animal is added.
+  static const herd = [
+    Color(0xFF64FFDA), // mint
+    Color(0xFF7C83FF), // violet
+    Color(0xFFFFC857), // amber
+    Color(0xFFFF8FAB), // pink
+    Color(0xFF4FC3F7), // sky
+    Color(0xFFB9F27C), // lime
+    Color(0xFFFFA36C), // orange
+    Color(0xFFD7A6FF), // lilac
+  ];
+
+  static Color herdColor(int index) => herd[index.abs() % herd.length];
+
   static const brandGradient =
       LinearGradient(colors: [mint, violet], begin: Alignment.topLeft, end: Alignment.bottomRight);
 }

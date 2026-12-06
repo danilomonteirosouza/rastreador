@@ -3,16 +3,35 @@ import 'dart:convert';
 import 'package:app/app/domain/entities/geofence.dart';
 import 'package:equatable/equatable.dart';
 
-/// Alert settings handed to the device (retained on `<topic>/config`): the SMS
-/// recipient and the geofence. The device keeps them only in memory.
+/// Alert settings of ONE board (retained on `<root>/<id>/config`): animal and
+/// area names, SMS recipients and the area. The board keeps them only in memory.
 class DeviceConfig extends Equatable {
-  const DeviceConfig({this.smsTo = '', this.fence});
+  const DeviceConfig({this.name = '', this.area = '', this.smsTo = const [], this.fence});
 
-  /// Recipient digits (country + area code), or empty when the device must not send SMS.
-  final String smsTo;
+  /// The board sends each SMS to at most this many numbers.
+  static const maxRecipients = 4;
+
+  final String name;
+  final String area;
+
+  /// Recipient digits (country + area code): the team's (or the general)
+  /// phone plus the supervision phones. Empty = the board sends no SMS.
+  final List<String> smsTo;
   final Geofence? fence;
 
+  /// Team phone (or the general one when the animal has no team) first, then
+  /// the supervision phones; repeated numbers once; at most [maxRecipients].
+  static List<String> recipients({required String main, List<String> supervision = const []}) {
+    final out = <String>[];
+    for (final p in [main, ...supervision]) {
+      if (p.isNotEmpty && !out.contains(p) && out.length < maxRecipients) out.add(p);
+    }
+    return out;
+  }
+
   String toJson() => jsonEncode({
+        'name': name,
+        'area': area,
         'sms_to': smsTo,
         'fence': fence == null
             ? null
@@ -24,5 +43,5 @@ class DeviceConfig extends Equatable {
       });
 
   @override
-  List<Object?> get props => [smsTo, fence];
+  List<Object?> get props => [name, area, smsTo, fence];
 }

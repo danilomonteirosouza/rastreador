@@ -3,12 +3,6 @@
 #include "../../core/config/app_config.h"
 #include "../../core/config/root_ca.h"
 
-String deviceClientId() {
-  String id = cfg::kClientIdPrefix;
-  id += String((uint32_t)ESP.getEfuseMac(), HEX);
-  return id;
-}
-
 // ---------------------------------------------------------------- certificate
 
 bool ModemMqttTransport::hasCertificate(const String& filename) {
@@ -49,21 +43,73 @@ bool ModemMqttTransport::uploadCertificate(const String& filename, const char* p
   return false;
 }
 
-bool ModemMqttTransport::ensureRootCertificate() {
-  if (certReady_) return true;
+namespace {
 
-  if (hasCertificate(cfg::kModemCaFilename)) {
-    log_.ok("Root CA already in the modem");
-    certReady_ = true;
+/// The [index]-th certificate (PEM) of the built-in bundle, or "" past the end.
+String bundleCertificate(int index) {
+  const String all(kRootCa);
+  const String endMark = "-----END CERTIFICATE-----";
+  int from = 0;
+  for (int i = 0;; i++) {
+    int begin = all.indexOf("-----BEGIN CERTIFICATE-----", from);
+    if (begin < 0) return "";
+    int end = all.indexOf(endMark, begin);
+    if (end < 0) return "";
+    end += endMark.length();
+    if (i == index) return all.substring(begin, end) + '\n';
+    from = end;
+  }
+}
+
+int bundleSize() {
+  int n = 0;
+  while (bundleCertificate(n).length()) n++;
+  return n;
+}
+
+}  // namespace
+
+String ModemMqttTransport::caFile() const {
+  if (settings_.mqttCa.length()) return cfg::kModemCustomCaFilename;
+  return String(cfg::kModemCaPrefix) + String(caIndex_) + ".pem";
+}
+
+void ModemMqttTransport::tryNextRootCertificate() {
+  if (settings_.mqttCa.length() || !settings_.mqttTls) return;
+  if (bundleCount_ == 0) bundleCount_ = bundleSize();
+  if (bundleCount_ <= 1) return;
+  caIndex_ = (caIndex_ + 1) % bundleCount_;
+  log_.info("Next attempt with root certificate " + String(caIndex_ + 1) + "/" + String(bundleCount_));
+}
+
+int ModemMqttTransport::connectAttempts() {
+  if (settings_.mqttCa.length() || !settings_.mqttTls) return cfg::kMqttConnectAttempts;
+  if (bundleCount_ == 0) bundleCount_ = bundleSize();
+  return max(cfg::kMqttConnectAttempts, bundleCount_ + 1);  // every root at least once
+}
+
+bool ModemMqttTransport::ensureRootCertificate() {
+  const bool custom = settings_.mqttCa.length() > 0;
+  if (!custom) {
+    // Built-in bundle, one file per root (uploaded once; they only change with a new firmware).
+    if (bundleReady_) return true;
+    if (bundleCount_ == 0) bundleCount_ = bundleSize();
+    String list;
+    if (!modem_.sendOk("AT+CCERTLIST", 10000, &list)) log_.warn("AT+CCERTLIST failed");
+    for (int i = 0; i < bundleCount_; i++) {
+      String file = String(cfg::kModemCaPrefix) + String(i) + ".pem";
+      if (list.indexOf(file) >= 0) continue;
+      if (!uploadCertificate(file, bundleCertificate(i).c_str())) return false;
+    }
+    bundleReady_ = true;
+    log_.ok("Root certificates ready in the modem (" + String(bundleCount_) + ")");
     return true;
   }
-  if (!uploadCertificate(cfg::kModemCaFilename, kRootCa)) return false;
-  if (!hasCertificate(cfg::kModemCaFilename)) {
-    log_.err("Certificate missing from CCERTLIST after upload");
-    return false;
-  }
-  certReady_ = true;
-  log_.ok("Root CA ready in the modem");
+  // Certificate from the app: uploaded again whenever it changes.
+  if (uploadedCustomCa_ == settings_.mqttCa) return true;
+  if (!uploadCertificate(cfg::kModemCustomCaFilename, settings_.mqttCa.c_str())) return false;
+  uploadedCustomCa_ = settings_.mqttCa;
+  log_.ok("Certificate from the app ready in the modem");
   return true;
 }
 
@@ -71,7 +117,7 @@ bool ModemMqttTransport::ensureRootCertificate() {
 
 void ModemMqttTransport::prepare() {
   log_.step("GSM MQTT CLIENT SETUP");
-  log_.info("GSM broker: " + String(cfg::kMqttServer) + ":" + String(cfg::kMqttPort));
+  log_.info("GSM broker: " + settings_.mqttHost + ":" + String(settings_.mqttPort));
 }
 
 void ModemMqttTransport::stop() {
@@ -93,7 +139,7 @@ bool ModemMqttTransport::configureTls() {
   if (!modem_.sendOk("AT+CSSLCFG=\"authmode\",0,1", 5000)) return false;
   if (!modem_.sendOk("AT+CSSLCFG=\"ignorelocaltime\",0,1", 5000)) return false;
   if (!modem_.sendOk("AT+CSSLCFG=\"enableSNI\",0,1", 5000)) return false;
-  if (!modem_.sendOk("AT+CSSLCFG=\"cacert\",0,\"" + String(cfg::kModemCaFilename) + "\"", 5000)) return false;
+  if (!modem_.sendOk("AT+CSSLCFG=\"cacert\",0,\"" + caFile() + "\"", 5000)) return false;
   log_.ok("TLS context configured");
   return true;
 }
@@ -120,11 +166,12 @@ bool ModemMqttTransport::acquireClient(const String& clientId) {
   log_.step("MQTT CLIENT ACQUISITION");
   modem_.sendOk("AT+CMQTTREL=0", 3000);
 
-  if (!modem_.sendOk("AT+CMQTTACCQ=0,\"" + clientId + "\",1", 8000)) {
+  // Last parameter: 1 = MQTT over TLS, 0 = plain TCP (private network only).
+  if (!modem_.sendOk("AT+CMQTTACCQ=0,\"" + clientId + "\"," + String(settings_.mqttTls ? 1 : 0), 8000)) {
     log_.err("AT+CMQTTACCQ failed");
     return false;
   }
-  if (!modem_.sendOk("AT+CMQTTSSLCFG=0,0", 5000)) {
+  if (settings_.mqttTls && !modem_.sendOk("AT+CMQTTSSLCFG=0,0", 5000)) {
     log_.err("AT+CMQTTSSLCFG failed");
     return false;
   }
@@ -163,20 +210,36 @@ bool ModemMqttTransport::waitResult(String& resp, const String& urc, uint32_t ti
   return ok;
 }
 
-bool ModemMqttTransport::connectBroker(const String& clientId) {
+bool ModemMqttTransport::setLastWill(const MqttSession& session) {
+  if (session.willTopic.length() == 0) return true;
+  // The broker publishes this when the connection drops (A7670: no retain flag for the will).
+  if (!modem_.sendPrompt("AT+CMQTTWILLTOPIC=0," + String(session.willTopic.length()), 5000) ||
+      !modem_.sendRaw(session.willTopic, 5000) ||
+      !modem_.sendPrompt("AT+CMQTTWILLMSG=0," + String(session.willPayload.length()) + ",1", 5000) ||
+      !modem_.sendRaw(session.willPayload, 5000)) {
+    log_.warn("Last will not configured (offline status will rely on the app timeout)");
+    return false;
+  }
+  log_.ok("Last will configured");
+  return true;
+}
+
+bool ModemMqttTransport::connectBroker(const MqttSession& session) {
+  const String& clientId = session.clientId;
   log_.step("MQTT(S) CONNECTION ON THE MODEM");
 
   if (!state_.usingGsm) {
     log_.err("No active 4G for MQTT(S)");
     return false;
   }
-  if (!configureTls()) return false;
+  if (settings_.mqttTls && !configureTls()) return false;
   if (!startService()) return false;
   if (!acquireClient(clientId)) return false;
+  setLastWill(session);
 
-  String server = "tcp://" + String(cfg::kMqttServer) + ":" + String(cfg::kMqttPort);
-  String prefix = "AT+CMQTTCONNECT=0,\"" + server + "\",60,1,\"" + String(cfg::kMqttUser) + "\",\"";
-  String cmd = prefix + String(cfg::kMqttPassword) + "\"";
+  String server = "tcp://" + settings_.mqttHost + ":" + String(settings_.mqttPort);
+  String prefix = "AT+CMQTTCONNECT=0,\"" + server + "\",60,1,\"" + settings_.mqttUser + "\",\"";
+  String cmd = prefix + settings_.mqttPass + "\"";
   String shown = prefix + "********\"";  // the password never reaches the serial log
 
   String resp;
@@ -184,7 +247,7 @@ bool ModemMqttTransport::connectBroker(const String& clientId) {
     log_.err("Failed to send AT+CMQTTCONNECT");
     return false;
   }
-  connected_ = waitResult(resp, "CMQTTCONNECT", 30000, "MQTT(S) connected to HiveMQ Cloud");
+  connected_ = waitResult(resp, "CMQTTCONNECT", 30000, "MQTT(S) connected to " + settings_.mqttHost);
   return connected_;
 }
 
@@ -250,10 +313,12 @@ bool ModemMqttTransport::subscribe(const String& topic, int qos) {
 }
 
 bool ModemMqttTransport::connect() {
-  const String clientId = deviceClientId();
+  const MqttSession session = session_ ? session_() : MqttSession();
+  const String& clientId = session.clientId;
 
   int attempts = 0;
-  while (!connected_ && attempts < cfg::kMqttConnectAttempts) {
+  const int maxAttempts = connectAttempts();
+  while (!connected_ && attempts < maxAttempts) {
     attempts++;
 
     if (priority_.isActive()) {
@@ -261,24 +326,25 @@ bool ModemMqttTransport::connect() {
       return false;
     }
 
-    log_.info("GSM MQTT(S) attempt " + String(attempts) + "/" + String(cfg::kMqttConnectAttempts));
+    log_.info("GSM MQTT(S) attempt " + String(attempts) + "/" + String(maxAttempts));
     log_.info("ClientID: " + clientId);
 
     stop();
 
-    if (connectBroker(clientId)) {
-      bool helloOk = publish(cfg::kTopicHello, cfg::kHelloMessage, 1, 60, false);
-      bool subOk = subscribe(cfg::kTopicCommands, 1);
-      subOk = subscribe(cfg::kTopicConfig, 1) && subOk;
-      subOk = subscribe(cfg::kTopicSms, 1) && subOk;
+    if (connectBroker(session)) {
+      bool pubOk = true;
+      for (const auto& p : session.onConnect) pubOk = publish(p.topic, p.payload, 1, 60, p.retained) && pubOk;
+      bool subOk = true;
+      for (const auto& t : session.subscriptions) subOk = subscribe(t, 1) && subOk;
 
-      if (helloOk) log_.ok("Hello message published");
-      else log_.warn("Failed to publish the hello message");
-
+      if (pubOk) log_.ok("Presence published (info + online)");
+      else log_.warn("Failed to publish the presence messages");
       if (subOk) log_.ok("Topic subscription done");
-      else log_.warn("Failed to subscribe to the topic");
+      else log_.warn("Failed to subscribe to a topic");
       return true;
     }
+    // The broker's authority may be another root of the bundle: the next attempt tries it.
+    tryNextRootCertificate();
     delay(1500);
   }
 
@@ -366,7 +432,7 @@ void ModemMqttTransport::feedChar(char c) {
     return;
   }
   lineBuf_ += c;
-  if (lineBuf_.length() > 2048) lineBuf_ = "";
+  if (lineBuf_.length() > cfg::kMaxMqttMessageBytes) lineBuf_ = "";  // garbage without line ends
 }
 
 void ModemMqttTransport::feed(const String& chunk) {

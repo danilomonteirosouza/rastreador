@@ -28,18 +28,23 @@ For internals (architecture, protocol, timings), see the [technical README](READ
 
 ## 1. What BoviTrace does
 
-On a phone, BoviTrace shows **where the animal is** and **warns** – on screen and through the service you choose (WhatsApp, Telegram or SMS) – when:
+On a phone, BoviTrace shows **where every animal of the herd is** and **warns** – on screen, by SMS sent by the tracker itself and through the service you choose (WhatsApp, Telegram or SMS) – when:
 
-- the animal **leaves the allowed area** (virtual fence with a radius in meters);
-- the device **stops transmitting** for more than 60 seconds (turned off, no signal, damaged or tampered with).
+- an animal **leaves its area** (a named pasture with a radius in meters);
+- a tracker **stops transmitting** for more than 3 minutes (turned off, no signal, damaged or tampered with).
 
 How it works:
 
 ```
-[Device with GPS and 4G] --internet--> [MQTT server in the cloud] --internet--> [Phone app] --> [WhatsApp / Telegram / SMS]
+[Trackers with GPS and 4G] --internet--> [MQTT server in the cloud] --internet--> [Phone app]
+        └── SMS by the tracker's own SIM --> [team phone + supervision phones]
 ```
 
-The device sends its position about **once a minute**. It uses the **4G** network of Vivo, TIM or Claro and, when 4G is not available, a preconfigured **Wi-Fi** network.
+- **One or many trackers, the same firmware.** Each board identifies itself by its chip; a new one shows up in the app as **"Nova placa encontrada"** and is added in a few taps. Nothing is programmed per animal.
+- **Everything from the app, over the air:** server, Wi-Fi, carrier APN, SMS phones, area and the outputs (siren, relay, LED) are sent to the boards through the server. Once on the animal, the tracker does not need to be touched again.
+- **Teams and profiles:** each employee (team) gets the SMS of their own animals on their own phone; supervision phones get everything. Profiles: **Administrador**, **Gestor** and **Funcionário**.
+
+Each tracker sends its position about **once a minute**, over the **4G** network of Vivo, TIM or Claro or, when 4G is not available, over a **Wi-Fi** network set in the app.
 
 ---
 
@@ -119,7 +124,7 @@ Open `dispositivo/rastreador/utilities.h` and leave **only one** board uncomment
 | T-Call A7670 (version V1.1) | `#define LILYGO_T_CALL_A7670_V1_1` |
 | T-A7670E / T-A7670SA / T-A7670G (R2) | `#define LILYGO_T_A7670` |
 
-> On the **T-A7670**, GPIO 33 is used by the modem. Before flashing that board, change `kLedPin` (GPIO 33) in `src/core/config/app_config.h`. See the README, section 5.1.
+> On the **T-A7670**, GPIO 33 is used by the modem. After adding that board in the app, move its factory **LED** output to a free port (Comandos → ⋮ → Editar). See the README, section 5.1.
 
 ### 4.4 Flashing
 
@@ -139,10 +144,10 @@ Open `dispositivo/rastreador/utilities.h` and leave **only one** board uncomment
 1. Create a **HiveMQ Cloud** account and a *cluster*.
 2. Write down the **cluster address** (ends in `.hivemq.cloud`). The port is **8883**.
 3. In **Access Management**, create a user and password allowed to **publish and subscribe**.
-4. Use these values in `secrets.h` (device) and in `secrets.dart` or the settings screen (app).
-5. To test, use HiveMQ's own **Web Client**: subscribe to `rastreador` and watch the positions arrive.
+4. Use these values in `secrets.h` (device) and `secrets.dart` (app). They are only the **starting values**: later, the server can be changed from the app for every tracker at once (section 7.10).
+5. To test, use HiveMQ's own **Web Client**: subscribe to `rastreador/#` and watch the trackers' messages arrive.
 
-> The **Serverless** plan used by the prototype will be retired by HiveMQ on December 31, 2026. For long-term use, choose another plan or MQTT broker and update the credentials.
+> Other servers work too: **EMQX Cloud**, your own **Mosquitto** or another MQTT broker with user and password. AWS IoT and Azure are not compatible (they require a certificate per device).
 
 ---
 
@@ -157,92 +162,135 @@ Open `dispositivo/rastreador/utilities.h` and leave **only one** board uncomment
 3. The installer is at `aplicativo/build/app/outputs/flutter-apk/app-release.apk`.
 4. Copy the APK to the Android phone and install it. You will need to allow "install unknown apps". The app shows up as **BoviTrace**.
 5. To test with the phone connected over USB, use `flutter run`.
-6. (Optional) Run the automated tests with `flutter test` (see the README, section 6.14).
+6. (Optional) Run the automated tests with `flutter test` (see the README, section 6.15).
 
 ---
 
 ## 7. Everyday use
 
-### 7.1 Sign in and connect
+### 7.1 Sign in, connect and your profile
 
-1. Power the device in an **open area** (GPS needs to see the sky). The first position may take a few minutes.
+1. Power the trackers in an **open area** (GPS needs to see the sky). The first position may take a few minutes.
 2. Open **BoviTrace**. After the opening animation:
-   - **first time:** tap **Criar conta** (create account), fill in name, e-mail and password (8+ characters with letters and digits) and confirm. An animation confirms the account;
-   - **next times:** the account is remembered and the app opens straight on the map. If you signed out, enter your e-mail and password on **Entrar** (sign in).
-3. Tap the **settings** button (top right) and, under **Conexão** (connection), check the **broker address**, **user**, **password** and **topic** (`rastreador`).
-4. Under **Cerca virtual** (virtual fence), set the **radius** with the slider (50 m to 5 km). Under **Alertas** (alerts), choose **how to be warned** and fill in the fields that appear (section 7.5), then tap **ENVIAR TESTE** (send test). Under **Mapa** (map), choose the service (default: OpenStreetMap). These values are saved immediately.
-5. Tap **CONECTAR** (connect). The button shows a spinner and stays blocked until it finishes; the state turns **ONLINE** (pulsing green dot). While connected, only **DESCONECTAR** (disconnect) is available: to change the broker data, disconnect first.
+   - **first time:** tap **Criar conta** (create account), fill in name, e-mail and password (8+ characters with letters and digits) and confirm;
+   - **next times:** the account is remembered and the app opens straight on the map.
+3. On the "Sem conexão" (not connected) card at the bottom of the map, tap **Conectar**. The top pill turns **ONLINE**.
+4. Your **profile** appears in the side menu (☰), under your name:
+   - the **first person** to connect becomes the **Administrador**;
+   - everyone else must be added by the Administrador (section 7.8); until then the menu shows "Aguardando liberação do administrador" and no animals.
 
-> You can also connect from the **Conectar** button on the "Sem conexão" (not connected) card on the home screen.
+| Profile | What it can do |
+|---|---|
+| **Funcionário** | sees and operates only the animals of their team (map, list, outputs, network status) |
+| **Gestor** | everything with the herd: animals, areas, teams, outputs, alerts and supervision phones |
+| **Administrador** | everything, plus servers, the trackers' network, where the data lives and the users |
 
-### 7.2 Set the area (virtual fence)
+### 7.2 Adding trackers to the herd
 
-- The **first position received** becomes the center of the area automatically (violet marker and circle on the map).
-- To move the center: take the device to the desired spot, wait for the position to update and tap the **flag** button (on the map) or **Usar posição atual como centro** (Settings → Cerca virtual).
-- To change the size: adjust the **radius** in Settings → Cerca virtual (applies immediately, no reconnection).
+1. Turn the new tracker on. In a few seconds the map shows **"Nova placa encontrada"** (new board found).
+2. Tap **Adicionar**, give the animal a **name** and a **color** and choose its **area**:
+   - an existing area; or
+   - **Nova área aqui (posição atual)**: creates an area centered on the tracker's position, with a name and a radius.
+3. The animal shows up on the map and in **Rebanho** (herd).
 
-### 7.3 Follow the animal
+> Adding a tracker on one phone makes it appear on every phone (the data is shared through the server).
+
+### 7.3 Following the herd
 
 | On screen | Meaning |
 |---|---|
-| **ONLINE / CONECTANDO / OFFLINE** (top bar) | app connection to the server |
-| Dot with waves on the map | current position of the device; turns **red** when it leaves the area |
-| Circle and violet marker | limit and center of the area; the circle edge turns red when the animal is outside |
-| **Crosshair** button | centers the map on the device |
-| **Flag** button | uses the current position as the area center |
-| Bottom sheet (drag up) | "Atualizado há…" (updated … ago), latitude and longitude, fence status (inside/outside, distance and radius) and the latest raw message |
-| (i) icon in the map corner | map service credits (e.g. © OpenStreetMap contributors) |
+| **☰** (top left) | side menu: **Mapa**, **Rebanho**, **Comandos**, **Equipes**, **Áreas**, **Ajustes** |
+| **ONLINE / CONECTANDO / OFFLINE** | app connection to the server |
+| Colored dot with the animal's name | position of each animal; **red** when outside its area, **grey** without signal |
+| Circles | the areas (pastures); the edge turns red when an animal is outside |
+| Bottom panel | how many are **na área**, **fora** (outside) and **sem sinal** (no signal); **fit the herd** button (frames every animal) and **list** button |
+| **Rebanho** | list with search, filters (*Fora da área*, *Sem sinal*, *Sem equipe*) and the status of each animal |
+| Tap an animal | its sheet: status, area, team, network, outputs, **Status da rede** (carrier, signal, Wi-Fi, which phones get its SMS), **SMS de teste**, **Editar**, **Remover** |
 
-### 7.4 Alerts
+To change several animals at once (area or team): in **Rebanho**, **touch and hold** one animal, tap the others, then **Equipe** or **Área** at the bottom.
 
-- **Leaving the area:** an animated warning ("Saiu da área!") appears at the top with a vibration, and the message "ALERTA: ... saiu da área de atuação", with the position and distance, goes out through the chosen service.
-- **No data for 60 s:** the warning "Sem sinal do rastreador" appears and "ALERTA: ... está desconectado", with the last known position, goes out.
-- When the animal comes back, the app shows "De volta à área" (back inside).
-- Each alert is sent **once**. The area alert re-arms when the animal comes back; the disconnection alert, when a new position arrives.
-- If an alert cannot be sent (no phone, no permission, no credit…), a message at the bottom of the screen explains why.
+### 7.4 Areas (pastures)
 
-> **Important:** alerts are only produced while the **app is open** and connected. Keep the app on screen during monitoring.
+- **Áreas → Nova área:** name, radius (50 m to 5 km) and the center, taken from the position of an animal.
+- Each animal belongs to one area. Its tracker receives the area over the air and checks it by itself.
+- To edit or remove an area, use the **⋮** menu of the area.
 
-### 7.5 Choosing how to be warned
+### 7.5 Teams and phones
 
-In **Configurações → Alertas**, tap a service. The fields it needs appear below; tap **ENVIAR TESTE** to check it.
+- **Equipes → Nova equipe:** team name, responsible employee and **phone with country and area codes** (e.g. `5581999999999`).
+- **Adicionar animais** (on the team card):
+  - **Todos de uma área**: every animal of a pasture;
+  - **Os próximos animais sem equipe**: type how many (e.g. 500);
+  - or select animals in **Rebanho** (touch and hold).
+- The team phone receives the SMS of **its** animals. Animals without a team use the general phone (Ajustes → Alertas).
+- **Supervision phones** (Ajustes → Alertas → **Celulares da supervisão**, up to 3): receive the SMS of **every** tracker, of every team and area.
+- Each tracker sends each SMS to at most **4 numbers** (team + supervision); each one costs an SMS on the tracker's SIM.
+
+### 7.6 Alerts
+
+- **Leaving the area:** the animal turns red, an animated warning shows its name and area, and – with **SMS pelo rastreador** – the **tracker itself** sends `BoviTrace ALERTA: Mimosa saiu de Pasto 1 ...` with a map link to its phones, even with the app closed. The app then shows "Mimosa: a placa enviou o SMS de alerta … para ***4051, ***3033".
+- **No signal for 3 minutes:** the warning "Sem sinal" appears in the app.
+- The tracker also sends an SMS when its 4G connects and whenever its settings change (so the phones always know the settings in effect).
+- Each alert is sent **once** per event; it re-arms when the animal comes back.
+
+### 7.7 Choosing how to be warned
+
+In **Ajustes → Alertas**, tap a service. The fields it needs appear below; tap **ENVIAR TESTE** to check it.
 
 | Service | What happens on an alert | Cost | What to fill in |
 |---|---|---|---|
-| **WhatsApp (abrir conversa)** – default | WhatsApp opens with the message ready; **you tap Send** | free | phone with country and area codes |
+| **SMS pelo rastreador (chip da placa)** – recommended | **each tracker** sends the SMS through its own SIM to its team's phone and the supervision phones, even with the app closed | per the board SIM plan | general phone (animals without a team) |
+| **WhatsApp (abrir conversa)** | WhatsApp opens with the message ready; **you tap Send** | free | phone with country and area codes |
 | **CallMeBot (WhatsApp automático)** | the message arrives on WhatsApp **by itself** | free (unofficial service, for personal use) | phone + key (apikey) |
-| **WhatsApp Cloud API (Meta)** | the message arrives on WhatsApp by itself, sent by an official business number | paid per message (about BRL 0.035 in Brazil, December 2026) | phone; the technician sets up the Meta account in `secrets.dart` |
+| **WhatsApp Cloud API (Meta)** | sent by an official business number | paid per message | phone; the technician sets up the Meta account in `secrets.dart` |
 | **Telegram (bot)** | the message arrives on Telegram by itself | free | chat id (tap **Detectar**) |
-| **SMS (chip do celular)** | the phone sends an SMS **by itself** through its own SIM | per your phone plan (many plans include unlimited SMS) | phone with country and area codes |
-| **SMS pelo rastreador (chip da placa)** | **the tracker** sends the SMS through its own SIM: when it leaves the area (even with the app closed) and when its 4G connects | per the board SIM plan | phone with country and area codes |
+| **SMS (chip do celular)** | the phone sends an SMS by itself through its own SIM | per your phone plan | phone with country and area codes |
 
-Greyed-out services still need credentials in `secrets.dart` (ask whoever builds the app).
+Greyed-out services still need credentials in `secrets.dart` (ask whoever builds the app). The services other than **SMS pelo rastreador** work only while the app is open.
 
-**CallMeBot – first-time activation (each recipient):**
-1. Follow the WhatsApp instructions at **callmebot.com**: save the CallMeBot number in your contacts and send it the activation message shown there.
-2. You receive a message with your **apikey**. Paste it in **Chave (apikey)** and enter your phone.
-3. Tap **ENVIAR TESTE**.
+**CallMeBot – first-time activation (each recipient):** follow the WhatsApp instructions at **callmebot.com**, paste the **apikey** you receive in **Chave (apikey)**, enter your phone and tap **ENVIAR TESTE**.
 
-**Telegram – first-time setup:**
-1. Whoever builds the app creates a bot with **@BotFather** on Telegram and puts its token in `secrets.dart` (`kTelegramBotToken`).
-2. Each recipient opens the bot on Telegram and sends **/start**.
-3. In the app, tap **Detectar**: the chat id is filled in automatically. Then tap **ENVIAR TESTE**.
+**Telegram – first-time setup:** whoever builds the app creates a bot with **@BotFather** and puts its token in `secrets.dart`; each recipient sends **/start** to the bot; in the app, tap **Detectar** and then **ENVIAR TESTE**.
 
-**SMS – first time:** when you tap **ENVIAR TESTE** (or on the first alert), Android asks for permission to send SMS: tap **Allow**. If you deny it, the SMS app opens with the message ready for you to send; you can allow it later in Android Settings → Apps → BoviTrace → Permissions.
+**SMS (chip do celular) – first time:** Android asks for permission to send SMS: tap **Allow**.
 
-**SMS pelo rastreador – how it works:** the app hands the phone number and the area to the tracker through the server (nothing is recorded on the board). Keep the app connected at least once after choosing this service, and again whenever you change the number or move the area. Then the tracker itself checks every GPS position and sends the SMS; the app shows "A placa enviou o SMS de alerta…" when it is connected. **ENVIAR TESTE** asks the tracker to send a test SMS now (the tracker needs cellular signal).
+### 7.8 Users and profiles (Administrador)
 
-**WhatsApp Cloud API (Meta):** requires a Meta Business account, a phone number dedicated to sending and an approved message template with one variable. This is a technician's task; see the README, section 6.9.
+1. **Ajustes → Conta → Usuários e perfis → +** (Novo usuário).
+2. Enter the **e-mail** the person will use to sign in, the name, the **profile** and, for an employee, the **team**.
+3. The person creates their own account on their phone with **that same e-mail** (the password stays only on their phone) and connects: the profile arrives by itself.
 
-### 7.6 Turning off
+- The only Administrador cannot be removed or demoted – create a second one first. **Keep at least two administrators.**
+- To change someone's profile or team, use the **⋮** menu of the user.
 
-1. In the app, Settings → **DESCONECTAR**. To switch users, use **Sair da conta** (sign out) in the **Conta** (account) section.
-2. Turn the device off (or remove the battery) and store it in a dry place.
+### 7.9 Outputs and commands (siren, relay, LED)
 
-### 7.7 Notes
+Connect what you need to the tracker **once**, on a free port, then control it from the app:
 
-- Settings (address, user, topic, radius, alert service and its fields, and map) are **saved on the phone**. The **broker password is not saved**: it comes from the `secrets.dart` used to build the app.
-- The **app account** (sign-in) exists only on this phone and has no password recovery. Keep your password.
+1. **Comandos:** choose the tracker. The card **Portas da placa** shows the ports the tracker itself reports: **livre** (free), in use and reserved.
+2. **+** (Nova saída): name (e.g. *Sirene*), free port, **Liga com nível baixo** (common in relay modules) and, optionally, **Desligar sozinha após (s)** (turns off by itself after some seconds).
+3. **Ligar / Desligar:** choose **Neste animal** (this tracker) or **Em todo o rebanho** (every tracker that has an output with the same name).
+
+The tracker confirms each command; the dot next to the output turns green when it is on.
+
+### 7.10 Server, Wi-Fi and data (Administrador)
+
+- **Ajustes → Placas:** Wi-Fi network and carrier APN, sent over the air to every tracker. Each one confirms; if a tracker cannot connect with the new settings, it goes back to the previous ones by itself in 2 minutes.
+- **Ajustes → Servidor → Trocar de servidor:** moves the app **and every tracker** to another MQTT server:
+  1. choose the provider (**HiveMQ Cloud**, **EMQX Cloud**, **Mosquitto / servidor próprio** or **Outro broker MQTT**) and copy address, user and password from its console (the screen says where to find them);
+  2. tap **TESTAR E TROCAR**. The app tests the new server, copies the data to it, sends it to the trackers and waits for each connected tracker to confirm there. Only then the app switches;
+  3. if any connected tracker cannot reach the new server, **everything goes back** to the current server and nothing is lost. Trackers that are off move when they come back.
+- **Ajustes → Servidor → Onde ficam os dados do rebanho:** by default the data (animals, areas, teams, users) lives on the MQTT server itself. It can move to the cloud (**Firebase**, **Supabase** or your own API): fill in the address and key, tap **Testar** and then **Copiar o cadastro e usar**.
+
+### 7.11 Turning off
+
+1. In the app, Ajustes → Servidor → **DESCONECTAR**. To switch users, use **Sair da conta** (sign out) in **Conta**.
+2. Turn the trackers off (or remove the battery) and store them in a dry place.
+
+### 7.12 Notes
+
+- Settings are **saved on the phone**; the server password and the cloud key are stored **encrypted**.
+- The **app account** (sign-in) exists only on this phone and has no password recovery; the profile comes from the shared user list.
 
 ---
 
@@ -269,7 +317,7 @@ Greyed-out services still need credentials in `secrets.dart` (ask whoever builds
 ### 8.4 Passwords
 
 - Keep `secrets.h` and `secrets.dart` only on your computer.
-- If a password leaks, change it immediately in HiveMQ Cloud or on the Wi-Fi router and update the files.
+- If a password leaks, change it on the server and use **Trocar de servidor** (or **Ajustes → Placas** for the Wi-Fi) so every tracker gets the new one over the air.
 
 ---
 
@@ -278,23 +326,22 @@ Greyed-out services still need credentials in `secrets.dart` (ask whoever builds
 To build new units or take the project to another school:
 
 1. **Materials:** get the items in section 2.1 for each device.
-2. **Code:** clone the repository (section 4.2). No code change is needed to replicate – only the credentials and the board selection.
+2. **Code:** clone the repository (section 4.2). No code change is needed to replicate – only the starting credentials and the board selection.
 3. **Server:** use the same HiveMQ cluster or create one per school (section 5).
-4. **Several devices at once:**
-   - each board already identifies itself on the server with a unique code (`ESP32-A7670E-<MAC>`);
-   - however, **all of them publish to the same `rastreador` topic**, and the app follows **one topic at a time**. To follow animals separately, change the topic in the firmware (`kTopicPosition` and `kTopicCommands`, in `src/core/config/app_config.h`) – e.g. `rastreador/animal01` – and enter the same name in the **Tópico** field of the app.
+4. **Several devices at once:** flash **the same firmware** on every board. Each one identifies itself by its chip (a 12-character code, the last 4 shown in the app as "Placa f3c4") and uses its own topics, `rastreador/<code>/…`. They show up in the app as new boards; just add them (section 7.2).
 5. **Flash** each board (section 4.4) and **test** it with the serial monitor and the app before use.
-6. **Record** each unit (board number, SIM, topic) in a workbench spreadsheet.
-7. **Enclosure:** the lab PLA filament can be used to print protective cases. Keep the antennas away from metal.
-8. **Ear tag and use on the animal:** planned for the second stage, with specialized technical staff.
+6. **Record** each unit (board code, SIM, animal) in a workbench spreadsheet.
+7. **Without boards:** the herd simulator (`ferramentas/sim_rebanho.py`, README section 6.15) creates virtual trackers for classes and tests.
+8. **Enclosure:** the lab PLA filament can be used to print protective cases. Keep the antennas away from metal.
+9. **Ear tag and use on the animal:** planned for the second stage, with specialized technical staff.
 
 ### Suggested activities for new classes
 
 | Level | Activity |
 |---|---|
 | Beginner | flash the firmware, read the serial monitor and follow the connection steps |
-| Intermediate | publish test positions with the HiveMQ Web Client and watch the app and the alerts |
-| Advanced | one topic per animal; add a new map service (`MapProvider`) or alert service (`AlertService`); add battery reading |
+| Intermediate | run the herd simulator; publish test positions with the HiveMQ Web Client and watch the app and the alerts |
+| Advanced | outputs (relay, siren) configured from the app; a new map service (`MapProvider`) or alert service (`AlertService`); battery reading |
 | Project | alert server running 24 h, SMS from the device, tamper sensor, route history, 3D enclosure, a new app screen as an independent `PageModule` |
 
 ---
@@ -307,19 +354,23 @@ To build new units or take the project to another school:
 | Build error `secrets.h: No such file` | create `secrets.h` from `secrets.example.h` (section 4.2) |
 | Serial monitor shows `AutoBaud failed` | check the board selected in `utilities.h` and the battery/power |
 | `SIM not available at boot` | reseat the SIM; disable the PIN on a phone |
-| Keeps trying to register on the network | no coverage; check the LTE antenna or use the fallback Wi-Fi. Publish `statusRede` on the `rastreador` topic (HiveMQ Web Client) and read the answer on `rastreador/status`: it shows the carrier detected, the APN, whether 4G connected and which network is in use |
+| Keeps trying to register on the network | no coverage; check the LTE antenna or set a Wi-Fi in Ajustes → Placas. On the animal's sheet, tap **Status da rede**: it shows the carrier, the APN, the signal and which network is in use |
 | Connected but no position | the GPS cannot see the sky; move to an open area and wait |
-| App shows **OFFLINE** | check the HiveMQ address, user and password and the phone internet |
-| The **CONECTAR** button does not respond | the app is already connecting or connected; to change the broker, tap **DESCONECTAR** first |
-| Positions do not reach the app | the app topic must match the device topic (`rastreador`) |
+| App shows **OFFLINE** | tap **Conectar**; check the phone internet and the server in Ajustes → Servidor |
+| The **Conectar** button does not respond | the app is already connecting or connected |
+| A tracker does not show up | it is off or without signal; or your profile is Funcionário and the tracker is not in your team |
+| "Aguardando liberação do administrador" | ask the Administrador to add your e-mail in Usuários e perfis |
+| The SMS does not arrive on a phone | check the team phone and the supervision phones (with country and area codes); on the animal's sheet, **Status da rede** shows to which numbers the tracker sends |
+| "Trocar de servidor" says "O servidor não respondeu" | wrong address or port; nothing was changed – check the provider's console |
+| The server switch was undone | a connected tracker could not reach the new server (signal, password or certificate); try again |
 | WhatsApp does not open on an alert | enter the phone with country and area codes, digits only |
 | "Sem permissão de SMS" | allow SMS in Android Settings → Apps → BoviTrace → Permissions |
 | "O SMS não foi enviado" | check the phone's SIM, signal and credit |
-| "Chave do CallMeBot inválida" | activate CallMeBot again (section 7.5) and paste the new key |
+| "Chave do CallMeBot inválida" | activate CallMeBot again (section 7.7) and paste the new key |
 | Telegram: "Nenhuma mensagem encontrada" | open the bot on Telegram, send /start and tap **Detectar** again |
 | A service is greyed out | its credentials are missing in `secrets.dart` |
 | The chosen map does not show | the service needs a key; without it the app uses OpenStreetMap |
-| "Disconnected" alert for no apparent reason | the GPS took long to get a fix in that cycle; check whether the position comes back in the next cycle |
+| "Sem sinal" alert for no apparent reason | the tracker lost its network for more than 3 minutes; check whether it comes back |
 | Forgot the account password | clear the app data in the Android settings and create a new account |
 
 More details in the [technical README](README.md), section 9.
@@ -332,22 +383,28 @@ More details in the [technical README](README.md), section 9.
 No. The app receives positions through the cloud server.
 
 **Does it work where there is no cellular signal?**
-Only if the configured Wi-Fi is in range. Without 4G and Wi-Fi the device cannot transmit and the app raises the disconnection alert.
+Only if the Wi-Fi set in Ajustes → Placas is in range. Without 4G and Wi-Fi the tracker cannot transmit and the app shows "Sem sinal".
+
+**How many trackers can I follow?**
+As many as the server plan allows – the same firmware on every board. Employees receive only the trackers of their team.
+
+**Do I need to take the tracker off the animal to change something?**
+No. Server, Wi-Fi, APN, SMS phones, area and outputs are all sent over the air from the app.
 
 **How often is the position updated?**
 About once a minute; it may take longer when the GPS needs time to get a fix.
 
 **Does my app account work on another phone?**
-No. Accounts are stored only on the phone where they were created.
+The sign-in account is stored only on the phone where it was created; create one with the same e-mail on the other phone and your profile (given by the Administrador) comes with it.
 
 **Do the alerts cost anything?**
 WhatsApp (open chat), CallMeBot and Telegram are free. SMS costs what your phone plan charges (often included). The official WhatsApp Cloud API (Meta) is paid per message.
 
 **Do I receive alerts with the app closed?**
-Yes, with **SMS pelo rastreador**: the tracker checks the area and sends the SMS by itself. The other services (WhatsApp, Telegram, phone SMS) need the app open.
+Yes, with **SMS pelo rastreador**: each tracker checks its area and sends the SMS by itself to its team's phone and the supervision phones. The other services (WhatsApp, Telegram, phone SMS) need the app open.
 
 **Can I use another map, including a paid one?**
-Yes. The app accepts other map services; a technician only needs to add the service (with its key) as described in the README, section 6.10.
+Yes. The app accepts other map services; a technician only needs to add the service (with its key) as described in the README, section 6.11.
 
 **Can the prototype go on the animal now?**
 No. The ear tag and its fitting are part of the second stage, with specialized technical staff.

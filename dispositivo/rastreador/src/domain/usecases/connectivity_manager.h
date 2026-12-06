@@ -39,8 +39,13 @@ class ConnectivityManager {
   /// Periodic supervision (every 15 s): link health and 4G ⇄ Wi-Fi failover.
   void supervise();
 
+  /// Drops the MQTT session; ensureMqtt reconnects with the current settings.
+  void restartMqtt();
+  /// Reconnects the Wi-Fi with the current settings when it is the interface in use.
+  void restartWifi();
+
   /// Publishes through the interface in use.
-  bool publish(const String& topic, const String& payload);
+  bool publish(const String& topic, const String& payload, bool retained = false);
 
  private:
   bool connectInternetWithFallback();

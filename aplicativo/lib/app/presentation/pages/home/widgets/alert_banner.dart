@@ -54,12 +54,16 @@ class _AlertBannerState extends State<AlertBanner> {
   Widget _content(BuildContext context, TrackerEvent event, int id) {
     final (String title, String body, bool danger) = switch (event) {
       LeftGeofence() => (
-          'Saiu da área!',
-          '${_meters(event.distanceMeters)} do centro · raio ${_meters(event.radiusMeters)}',
+          '${event.displayName} saiu da área!',
+          '${event.areaName.isEmpty ? '' : '${event.areaName} · '}${_meters(event.distanceMeters)} do centro · raio ${_meters(event.radiusMeters)}',
           true,
         ),
-      TrackerOffline() => ('Sem sinal do rastreador', 'Nenhuma posição há ${event.silence.inSeconds} s', true),
-      ReturnedToGeofence() => ('De volta à área', 'O animal retornou para dentro da cerca', false),
+      TrackerOffline() => (
+          '${event.displayName} sem sinal',
+          event.silence.inMinutes > 0 ? 'Nenhuma posição há ${event.silence.inMinutes} min' : 'A placa saiu do ar',
+          true,
+        ),
+      ReturnedToGeofence() => ('${event.displayName} voltou', 'De volta à área${event.areaName.isEmpty ? '' : ' ${event.areaName}'}', false),
     };
     final color = danger ? BoviColors.danger : BoviColors.success;
     final dismiss = context.read<HomeController>().dismissBanner;

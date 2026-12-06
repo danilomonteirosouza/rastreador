@@ -378,6 +378,16 @@ bool CellularLink::connect() {
 
   log_.step("CARRIER SELECTION");
   String imsi = readImsi();
+  if (settings_.apn.length()) {  // APN set in the app overrides the automatic choice
+    const cfg::ApnConfig custom{"CUSTOM", settings_.apn.c_str(), settings_.apnUser.c_str(), settings_.apnPass.c_str(), ""};
+    last_ = LinkStatus();
+    last_.code = imsi.substring(0, 5);
+    last_.name = "APN " + settings_.apn;
+    log_.info("Using the APN set in the app: " + settings_.apn);
+    if (connectWithApn(custom)) return true;
+    log_.err("4G attempt failed with the APN set in the app");
+    return false;
+  }
   const cfg::ApnConfig* match = findApnForImsi(imsi);
   last_ = LinkStatus();
   last_.code = imsi.substring(0, 5);

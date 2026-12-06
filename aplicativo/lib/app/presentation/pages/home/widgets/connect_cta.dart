@@ -1,14 +1,15 @@
 import 'package:app/app/domain/entities/connection_status.dart';
-import 'package:app/app/presentation/navigation/app_navigator.dart';
-import 'package:app/app/presentation/navigation/routes.dart';
+import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/services/telemetry_session.dart';
 import 'package:app/app/presentation/shared/animations/bovi_lottie.dart';
 import 'package:app/app/presentation/shared/theme/tokens.dart';
 import 'package:app/app/presentation/shared/widgets/bovi_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
 
-/// "Not connected" card with the animated radar; opens the settings to connect.
+/// "Not connected" card with the animated radar; connects with the saved
+/// server (any profile: the profile itself only arrives once connected).
 class ConnectCta extends StatelessWidget {
   const ConnectCta({super.key});
 
@@ -35,19 +36,19 @@ class ConnectCta extends StatelessWidget {
                 const SizedBox(height: 2),
                 const Text('Conecte ao broker para receber as posições.',
                     style: TextStyle(color: BoviColors.textSecondary, fontSize: 12.5)),
-                if (context.canOpen(Routes.settings)) ...[
-                  const SizedBox(height: BoviSpace.sm),
-                  SizedBox(
-                    width: 150,
-                    child: BoviButton(
-                      label: 'Conectar',
-                      icon: Icons.power_rounded,
-                      height: 40,
-                      loading: connecting,
-                      onPressed: () => context.pushTo(Routes.settings),
-                    ),
+                const SizedBox(height: BoviSpace.sm),
+                SizedBox(
+                  width: 150,
+                  child: BoviButton(
+                    label: 'Conectar',
+                    icon: Icons.power_rounded,
+                    height: 40,
+                    loading: connecting,
+                    onPressed: connecting
+                        ? () {}
+                        : () => context.read<TelemetrySession>().connect(GetIt.instance<SettingsStore>().state.brokerConfig),
                   ),
-                ],
+                ),
               ],
             ),
           ),

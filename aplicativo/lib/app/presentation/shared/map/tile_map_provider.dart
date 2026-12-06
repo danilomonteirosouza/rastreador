@@ -48,7 +48,8 @@ abstract class TileMapProvider extends MapProvider {
   Widget buildMap(BuildContext context, MapScene scene) => _TileMapView(provider: this, scene: scene);
 }
 
-/// Draws the scene with `flutter_map` and smoothly follows new positions.
+/// Draws the scene with `flutter_map`: every area and animal; fits the herd
+/// on the first data and on request, and flies to the focused animal.
 class _TileMapView extends StatefulWidget {
   const _TileMapView({required this.provider, required this.scene});
 
@@ -63,6 +64,7 @@ class _TileMapViewState extends State<_TileMapView> with SingleTickerProviderSta
   final MapController _controller = MapController();
   AnimationController? _anim;
   bool _ready = false;
+  bool _fittedOnce = false;
 
   static LatLng _ll(GeoPoint p) => LatLng(p.latitude, p.longitude);
 
@@ -75,13 +77,41 @@ class _TileMapViewState extends State<_TileMapView> with SingleTickerProviderSta
   @override
   void didUpdateWidget(covariant _TileMapView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final position = widget.scene.trackerPosition;
-    final moved = position != oldWidget.scene.trackerPosition;
-    final asked = widget.scene.recenterRequest != oldWidget.scene.recenterRequest;
-    if (position != null && (moved || asked)) _follow(position);
+    final scene = widget.scene;
+    if (scene.fitRequest != oldWidget.scene.fitRequest) {
+      _fit(animate: true);
+    } else if (!_fittedOnce && scene.animals.isNotEmpty) {
+      _fit(animate: true);
+    }
+    if (scene.focusRequest != oldWidget.scene.focusRequest && scene.focus != null) _flyTo(scene.focus!);
   }
 
-  void _follow(GeoPoint position) {
+  List<LatLng> _points() => [
+        for (final a in widget.scene.animals) _ll(a.position),
+        for (final area in widget.scene.areas) _ll(area.center),
+      ];
+
+  void _fit({required bool animate}) {
+    if (!_ready) return;
+    final points = _points();
+    if (points.isEmpty) return;
+    _fittedOnce = widget.scene.animals.isNotEmpty;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (points.length == 1) {
+        _animateTo(points.first, widget.scene.followZoom);
+        return;
+      }
+      final camera = CameraFit.coordinates(
+        coordinates: points,
+        padding: widget.scene.overlayPadding + const EdgeInsets.fromLTRB(48, 140, 72, 48),
+        maxZoom: widget.scene.followZoom,
+      ).fit(_controller.camera);
+      _animateTo(camera.center, camera.zoom);
+    });
+  }
+
+  void _flyTo(GeoPoint position) {
     if (!_ready) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -108,22 +138,25 @@ class _TileMapViewState extends State<_TileMapView> with SingleTickerProviderSta
     _anim = anim..forward();
   }
 
+  Widget _defaultMarker(BuildContext context, MapAnimal a) {
+    final color = a.alert ? BoviColors.danger : Color(a.colorValue);
+    return Icon(Icons.location_pin, size: 44, color: a.silent ? BoviColors.textMuted : color);
+  }
+
   @override
   Widget build(BuildContext context) {
     final scene = widget.scene;
     final provider = widget.provider;
-    final geofence = scene.geofence;
-    final position = scene.trackerPosition;
-    final fenceColor = geofence?.breached == true ? BoviColors.danger : BoviColors.mint;
+    final builder = scene.animalMarker ?? _defaultMarker;
 
     return FlutterMap(
       mapController: _controller,
       options: MapOptions(
-        initialCenter: _ll(position ?? scene.initialCenter),
-        initialZoom: position == null ? scene.initialZoom : scene.followZoom,
+        initialCenter: _ll(scene.animals.isNotEmpty ? scene.animals.first.position : scene.initialCenter),
+        initialZoom: scene.animals.isNotEmpty ? scene.followZoom : scene.initialZoom,
         onMapReady: () {
           _ready = true;
-          if (position != null) _follow(position);
+          _fit(animate: false);
         },
       ),
       children: [
@@ -134,32 +167,28 @@ class _TileMapViewState extends State<_TileMapView> with SingleTickerProviderSta
           maxZoom: provider.maxZoom,
           userAgentPackageName: provider.userAgentPackageName,
         ),
-        if (geofence != null)
-          CircleLayer(circles: [
+        CircleLayer(circles: [
+          for (final area in scene.areas)
             CircleMarker(
-              point: _ll(geofence.center),
-              radius: geofence.radiusMeters,
+              point: _ll(area.center),
+              radius: area.radiusMeters,
               useRadiusInMeter: true,
-              color: fenceColor.withValues(alpha: 0.12),
-              borderColor: fenceColor,
+              color: (area.breached ? BoviColors.danger : BoviColors.violet).withValues(alpha: 0.10),
+              borderColor: area.breached ? BoviColors.danger : BoviColors.violet.withValues(alpha: 0.8),
               borderStrokeWidth: 2,
             ),
-          ]),
+        ]),
         MarkerLayer(markers: [
-          if (geofence != null)
+          for (final a in scene.animals)
             Marker(
-              point: _ll(geofence.center),
-              width: 60,
-              height: 60,
-              child: scene.centerMarker?.call(context) ??
-                  const Icon(Icons.radio_button_checked, size: 24, color: Colors.yellow),
-            ),
-          if (position != null)
-            Marker(
-              point: _ll(position),
-              width: 80,
-              height: 80,
-              child: scene.trackerMarker?.call(context) ?? const Icon(Icons.location_pin, size: 50, color: Colors.cyan),
+              point: _ll(a.position),
+              width: 120,
+              height: 86,
+              alignment: Alignment.topCenter,
+              child: GestureDetector(
+                onTap: scene.onAnimalTap == null ? null : () => scene.onAnimalTap!(a.id),
+                child: builder(context, a),
+              ),
             ),
         ]),
         Padding(

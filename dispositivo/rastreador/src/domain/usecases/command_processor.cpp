@@ -5,6 +5,7 @@
 String CommandProcessor::buildAck(const String& command, const String& status, const String& detail) const {
   String payload = "{";
   payload += "\"type\":\"ack\",";
+  payload += "\"id\":\"" + topics_.id + "\",";
   payload += "\"cmd\":\"" + command + "\",";
   payload += "\"status\":\"" + status + "\",";
   payload += "\"detail\":\"" + detail + "\",";
@@ -68,11 +69,14 @@ String CommandProcessor::buildNetworkStatus() {
 
   String json = "{";
   json += "\"type\":\"network_status\",";
+  json += "\"id\":\"" + topics_.id + "\",";
   json += "\"active\":\"" + String(state_.shortName()) + "\",";
   json += "\"summary\":" + jsonString(summary) + ",";
   json += "\"cellular\":" + linkJson(cell, true) + ",";
   json += "\"wifi\":" + linkJson(wifi, false) + ",";
   if (alertsStatus_) json += "\"alerts\":" + alertsStatus_() + ",";
+  if (setupStatus_) json += "\"setup\":" + setupStatus_() + ",";
+  if (outputStatus_) json += "\"io\":" + outputStatus_() + ",";
   json += "\"millis\":" + String(millis());
   json += "}";
   return json;
@@ -88,24 +92,19 @@ void CommandProcessor::handle(const String& topic, const String& payload) {
   String detail = "executed";
 
   // Command names are protocol values (kept as published by the app/clients).
-  if (payload == "ligarMotor") {
-    actuator_.motorOn();
-    log_.ok("Command applied: motor on");
-  } else if (payload == "desligarMotor") {
-    actuator_.motorOff();
-    log_.ok("Command applied: motor off");
-  } else if (payload == "ligarLed") {
-    actuator_.ledOn();
-    log_.ok("Command applied: external LED on");
-  } else if (payload == "desligarLed") {
-    actuator_.ledOff();
-    log_.ok("Command applied: external LED off");
+  String outputDetail;
+  if (outputs_ && outputs_(payload, outputDetail)) {
+    detail = outputDetail;
   } else if (payload == "statusRede") {
     String report = buildNetworkStatus();
     log_.info("Network status: " + report);
-    bool sent = publish_ && publish_(cfg::kTopicStatus, report);
+    bool sent = publish_ && publish_(topics_.net, report);
     detail = sent ? "network status published" : "network status not published";
     log_.ok("Command applied: network status");
+  } else if (payload == "testeSms") {
+    if (testSms_) testSms_();
+    detail = "test SMS queued";
+    log_.ok("Command applied: test SMS queued");
   } else {
     recognized = false;
     detail = "unknown command";
@@ -114,5 +113,5 @@ void CommandProcessor::handle(const String& topic, const String& payload) {
 
   String ack = buildAck(payload, recognized ? "ok" : "ignored", detail);
   log_.info("MQTT ACK: " + ack);
-  if (publish_) publish_(cfg::kTopicAck, ack);
+  if (publish_) publish_(topics_.ack, ack);
 }

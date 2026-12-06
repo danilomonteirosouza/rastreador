@@ -4,6 +4,7 @@
 #include "../../core/config/app_config.h"
 #include "../../core/logging/logger.h"
 #include "../../core/utils/priority_window.h"
+#include "../../domain/entities/device_settings.h"
 #include "../../domain/entities/network_state.h"
 #include "../../domain/repositories/i_network_link.h"
 #include "../datasources/modem_at.h"
@@ -11,8 +12,9 @@
 
 class CellularLink : public INetworkLink {
  public:
-  CellularLink(ModemAt& modem, SimMonitor& sim, NetworkState& state, PriorityWindow& priority, ILogger& log)
-      : modem_(modem), sim_(sim), state_(state), priority_(priority), log_(log) {}
+  CellularLink(ModemAt& modem, SimMonitor& sim, const DeviceSettings& settings, NetworkState& state,
+               PriorityWindow& priority, ILogger& log)
+      : modem_(modem), sim_(sim), settings_(settings), state_(state), priority_(priority), log_(log) {}
 
   /// Picks the APN from the SIM IMSI; tries every APN only for unknown carriers.
   bool connect() override;
@@ -43,6 +45,7 @@ class CellularLink : public INetworkLink {
 
   ModemAt& modem_;
   SimMonitor& sim_;
+  const DeviceSettings& settings_;
   NetworkState& state_;
   PriorityWindow& priority_;
   ILogger& log_;

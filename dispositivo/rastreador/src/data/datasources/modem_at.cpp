@@ -1,5 +1,7 @@
 #include "modem_at.h"
 
+#include "../../core/config/app_config.h"
+
 String flattenAtResponse(String resp) {
   resp.replace("\r", " ");
   resp.replace("\n", " | ");
@@ -115,6 +117,9 @@ uint32_t ModemAt::autoBaud() {
 bool ModemAt::powerOn() {
   log_.step("MODEM STARTUP");
 
+  // Large receptions (a setup with a certificate is ~2 KB) can arrive while the
+  // loop is busy (e.g. sending an SMS): the 256-byte default buffer would overflow.
+  at_.setRxBufferSize(cfg::kModemRxBufferBytes);
   at_.begin(115200, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
   log_.info("SerialAT started");
 

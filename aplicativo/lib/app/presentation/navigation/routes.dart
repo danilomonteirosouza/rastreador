@@ -6,6 +6,10 @@ abstract final class Routes {
   static const register = 'register';
   static const home = 'home';
   static const settings = 'settings';
+  static const herd = 'herd';
+  static const commands = 'commands';
+  static const teams = 'teams';
+  static const areas = 'areas';
 
   /// Routes reachable without a signed-in user.
   static const public = {splash, login, register};

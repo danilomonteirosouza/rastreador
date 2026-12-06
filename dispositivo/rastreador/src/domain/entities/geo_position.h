@@ -3,18 +3,27 @@
 
 #include <Arduino.h>
 
+#include "../../core/utils/json_field.h"
+
 struct GeoPosition {
   double latitude = 0.0;
   double longitude = 0.0;
 
-  /// Payload format published to the broker and parsed by the app.
+  /// Payload published on rastreador/<id>/pos and parsed by the app.
   String toPayload() const {
-    return "latitude: " + String(latitude, 7) + ", longitude: " + String(longitude, 7);
+    return "{\"lat\":" + String(latitude, 7) + ",\"lng\":" + String(longitude, 7) + "}";
   }
 
-  /// Parses the payload format ("latitude: X, longitude: Y", case-insensitive).
-  /// `false` for anything else (e.g. commands) or out-of-range coordinates.
+  /// Parses {"lat":..,"lng":..} or the old "latitude: X, longitude: Y" text.
+  /// `false` for anything else or out-of-range coordinates.
   static bool parse(const String& payload, GeoPosition& out) {
+    double jsonLat, jsonLng;
+    if (json::readNumber(payload, "lat", jsonLat) && json::readNumber(payload, "lng", jsonLng)) {
+      if (jsonLat < -90 || jsonLat > 90 || jsonLng < -180 || jsonLng > 180 || (jsonLat == 0 && jsonLng == 0)) return false;
+      out.latitude = jsonLat;
+      out.longitude = jsonLng;
+      return true;
+    }
     String text = payload;
     text.toLowerCase();
     int lat = text.indexOf("latitude:");

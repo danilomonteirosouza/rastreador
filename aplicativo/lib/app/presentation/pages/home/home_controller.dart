@@ -1,52 +1,77 @@
 import 'dart:async';
 
+import 'package:app/app/domain/entities/geo_point.dart';
 import 'package:app/app/domain/entities/tracker_event.dart';
 import 'package:app/app/presentation/services/alert_dispatcher.dart';
+import 'package:app/app/presentation/services/herd_session.dart';
 import 'package:app/app/presentation/services/telemetry_session.dart';
-import 'package:app/app/presentation/services/tracker_monitor.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 class HomeState extends Equatable {
-  const HomeState({this.banner, this.bannerId = 0, this.recenterRequest = 0, this.notice, this.noticeId = 0});
+  const HomeState({
+    this.banner,
+    this.bannerId = 0,
+    this.selectedId,
+    this.focus,
+    this.focusRequest = 0,
+    this.fitRequest = 0,
+    this.notice,
+    this.noticeId = 0,
+  });
 
   /// Event shown in the animated banner (`null` hides it).
   final TrackerEvent? banner;
   final int bannerId;
 
-  /// Bumped to ask the map to re-center on the tracker.
-  final int recenterRequest;
+  /// Animal highlighted on the map.
+  final String? selectedId;
 
-  /// One-off user message (snackbar).
+  /// Where the map flies to when [focusRequest] changes.
+  final GeoPoint? focus;
+  final int focusRequest;
+
+  /// Bumped to fit the whole herd on the screen.
+  final int fitRequest;
+
   final String? notice;
   final int noticeId;
 
-  HomeState copyWith({TrackerEvent? banner, bool clearBanner = false, int? bannerId, int? recenterRequest, String? notice}) =>
+  HomeState copyWith({
+    TrackerEvent? banner,
+    bool clearBanner = false,
+    int? bannerId,
+    String? selectedId,
+    GeoPoint? focus,
+    int? focusRequest,
+    int? fitRequest,
+    String? notice,
+  }) =>
       HomeState(
         banner: clearBanner ? null : (banner ?? this.banner),
         bannerId: bannerId ?? this.bannerId,
-        recenterRequest: recenterRequest ?? this.recenterRequest,
+        selectedId: selectedId ?? this.selectedId,
+        focus: focus ?? this.focus,
+        focusRequest: focusRequest ?? this.focusRequest,
+        fitRequest: fitRequest ?? this.fitRequest,
         notice: notice ?? this.notice,
         noticeId: notice == null ? noticeId : noticeId + 1,
       );
 
   @override
-  List<Object?> get props => [banner, bannerId, recenterRequest, notice, noticeId];
+  List<Object?> get props => [banner, bannerId, selectedId, focus, focusRequest, fitRequest, notice, noticeId];
 }
 
-/// Home screen logic: banner for tracker events and user notices coming from
-/// the app-wide services.
+/// Map screen logic: banner for herd events, selection/focus on the map and
+/// the notices of the app-wide services.
 class HomeController extends Cubit<HomeState> {
-  HomeController({
-    required TrackerMonitor monitor,
-    required AlertDispatcher alerts,
-    required TelemetrySession telemetry,
-  })  : _monitor = monitor,
+  HomeController({required HerdSession herd, required AlertDispatcher alerts, required TelemetrySession telemetry})
+      : _herd = herd,
         super(const HomeState()) {
     var telemetrySeen = telemetry.state.noticeId;
-    var monitorSeen = monitor.state.noticeId;
+    var herdSeen = herd.state.noticeId;
     _subscriptions = [
-      monitor.events.listen((e) => emit(state.copyWith(banner: e, bannerId: state.bannerId + 1))),
+      herd.events.listen((e) => emit(state.copyWith(banner: e, bannerId: state.bannerId + 1))),
       alerts.failures.listen(_notify),
       // Only notices raised after this screen opened.
       telemetry.stream.listen((s) {
@@ -54,15 +79,15 @@ class HomeController extends Cubit<HomeState> {
         telemetrySeen = s.noticeId;
         _notify(s.notice);
       }),
-      monitor.stream.listen((s) {
-        if (s.noticeId == monitorSeen) return;
-        monitorSeen = s.noticeId;
+      herd.stream.listen((s) {
+        if (s.noticeId == herdSeen) return;
+        herdSeen = s.noticeId;
         _notify(s.notice);
       }),
     ];
   }
 
-  final TrackerMonitor _monitor;
+  final HerdSession _herd;
   late final List<StreamSubscription<Object?>> _subscriptions;
 
   void _notify(String? message) {
@@ -71,9 +96,17 @@ class HomeController extends Cubit<HomeState> {
 
   void dismissBanner() => emit(state.copyWith(clearBanner: true));
 
-  void recenterMap() => emit(state.copyWith(recenterRequest: state.recenterRequest + 1));
+  void fitHerd() => emit(state.copyWith(fitRequest: state.fitRequest + 1));
 
-  void useTrackerAsGeofenceCenter() => _monitor.recenterOnTracker();
+  /// Highlights an animal and flies to it.
+  void focusOn(String trackerId) {
+    final position = _herd.state.byId(trackerId)?.live.position;
+    emit(state.copyWith(
+      selectedId: trackerId,
+      focus: position,
+      focusRequest: position == null ? null : state.focusRequest + 1,
+    ));
+  }
 
   @override
   Future<void> close() async {

@@ -6,7 +6,7 @@ import 'package:app/app/presentation/pages/home/home_page.dart';
 import 'package:app/app/presentation/services/auth_session.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/services/telemetry_session.dart';
-import 'package:app/app/presentation/services/tracker_monitor.dart';
+import 'package:app/app/presentation/services/herd_session.dart';
 import 'package:app/app/presentation/shared/animations/transitions.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
@@ -34,7 +34,7 @@ class HomeModule extends PageModule {
                 providers: [
                   BlocProvider(create: (_) => di<HomeController>()),
                   BlocProvider.value(value: di<TelemetrySession>()),
-                  BlocProvider.value(value: di<TrackerMonitor>()),
+                  BlocProvider.value(value: di<HerdSession>()),
                   BlocProvider.value(value: di<SettingsStore>()),
                   BlocProvider.value(value: di<AuthSession>()),
                 ],

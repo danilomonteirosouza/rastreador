@@ -8,9 +8,6 @@
 
 namespace cfg {
 
-// ---------------------------------------------------------------- outputs
-constexpr uint8_t kMotorPin = 17;
-constexpr uint8_t kLedPin = 33;
 
 // ---------------------------------------------------------------- Wi-Fi
 constexpr const char* kWifiSsid = WIFI_SSID;
@@ -22,19 +19,22 @@ constexpr const char* kMqttServer = MQTT_SERVER;
 constexpr uint16_t kMqttPort = 8883;
 constexpr const char* kMqttUser = MQTT_USER;
 constexpr const char* kMqttPassword = MQTT_PASSWORD;
-constexpr const char* kClientIdPrefix = "ESP32-A7670E-";
+constexpr const char* kClientIdPrefix = "bovitrace-";
 constexpr int kMqttConnectAttempts = 5;
 
-// Topic names are protocol values shared with the app (kept in Portuguese).
-constexpr const char* kTopicPosition = "rastreador";  // published positions
-constexpr const char* kTopicCommands = "rastreador";  // subscribed topic
-constexpr const char* kTopicHello = "firstAttemptConnection";
-constexpr const char* kHelloMessage = "Communication working properly";
-constexpr const char* kTopicAck = "rastreador/ack";
-constexpr const char* kTopicStatus = "rastreador/status";  // answer to the "statusRede" command
-constexpr const char* kTopicConfig = "rastreador/config";  // retained alert config from the app (subscribed)
-constexpr const char* kTopicSms = "rastreador/sms";        // test SMS request from the app (subscribed)
-constexpr const char* kModemCaFilename = "hivemq_ca.pem";
+// Every board uses its own topics: rastreador/<device id>/<channel> (see
+// DeviceTopics). The device id comes from the chip, so all boards run the same
+// firmware. Topic names are protocol values shared with the app.
+constexpr const char* kTopicRoot = "rastreador";
+constexpr const char* kFirmwareVersion = "4.0.0";
+// Modem files: one per root of the built-in bundle (bovi_ca<N>.pem – the A7670
+// takes a single certificate per file) and a certificate sent by the app.
+constexpr const char* kModemCaPrefix = "bovi_ca";
+// Largest MQTT message handled (a setup with a 3900-byte certificate is ~4.4 KB).
+constexpr size_t kMaxMqttMessageBytes = 6144;
+// Receive buffer of the modem serial port (largest MQTT message + AT traffic).
+constexpr size_t kModemRxBufferBytes = 8192;
+constexpr const char* kModemCustomCaFilename = "bovi_custom.pem";
 
 // ---------------------------------------------------------------- timings
 constexpr unsigned long kGpsIntervalMs = 60000UL;

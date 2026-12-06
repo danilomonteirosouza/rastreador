@@ -1,31 +1,18 @@
+import 'package:app/app/presentation/navigation/routes.dart';
 import 'package:app/app/presentation/pages/home/home_controller.dart';
 import 'package:app/app/presentation/pages/home/widgets/alert_banner.dart';
-import 'package:app/app/presentation/pages/home/widgets/data_sheet.dart';
-import 'package:app/app/presentation/pages/home/widgets/map_actions.dart';
+import 'package:app/app/presentation/pages/home/widgets/herd_panel.dart';
 import 'package:app/app/presentation/pages/home/widgets/map_layer.dart';
 import 'package:app/app/presentation/pages/home/widgets/top_bar.dart';
+import 'package:app/app/presentation/shared/herd/app_drawer.dart';
 import 'package:app/app/presentation/shared/theme/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-/// Home: full-screen map, glass top bar, floating actions and a draggable data sheet.
-class HomePage extends StatefulWidget {
+/// Map screen: the whole herd on a full-screen map, glass top bar with the
+/// menu (☰), alert banner and a compact herd panel at the bottom.
+class HomePage extends StatelessWidget {
   const HomePage({super.key});
-
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
-  static const double _sheetMin = 0.24;
-  static const double _sheetInitial = 0.36;
-  final ValueNotifier<double> _sheetExtent = ValueNotifier(_sheetInitial);
-
-  @override
-  void dispose() {
-    _sheetExtent.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -33,10 +20,11 @@ class _HomePageState extends State<HomePage> {
       listenWhen: (a, b) => a.noticeId != b.noticeId && b.notice != null,
       listener: (context, s) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s.notice!))),
       child: Scaffold(
+        drawer: const AppDrawer(current: Routes.home),
         body: LayoutBuilder(
           builder: (context, box) => Stack(
             children: [
-              Positioned.fill(child: MapLayer(height: box.maxHeight, sheetMin: _sheetMin)),
+              Positioned.fill(child: MapLayer(bottomPadding: box.maxHeight * 0.2)),
               const _TopScrim(),
               const SafeArea(
                 child: Padding(
@@ -44,25 +32,11 @@ class _HomePageState extends State<HomePage> {
                   child: Column(children: [TopBar(), SizedBox(height: BoviSpace.md), AlertBanner()]),
                 ),
               ),
-              ValueListenableBuilder<double>(
-                valueListenable: _sheetExtent,
-                builder: (context, extent, child) =>
-                    Positioned(right: BoviSpace.lg, bottom: box.maxHeight * extent + BoviSpace.lg, child: child!),
-                child: const MapActions(),
-              ),
-              NotificationListener<DraggableScrollableNotification>(
-                onNotification: (n) {
-                  _sheetExtent.value = n.extent;
-                  return false;
-                },
-                child: DraggableScrollableSheet(
-                  initialChildSize: _sheetInitial,
-                  minChildSize: _sheetMin,
-                  maxChildSize: 0.75,
-                  snap: true,
-                  snapSizes: const [_sheetInitial],
-                  builder: (context, scroll) => DataSheet(scroll: scroll),
-                ),
+              const Positioned(
+                left: BoviSpace.lg,
+                right: BoviSpace.lg,
+                bottom: BoviSpace.lg,
+                child: SafeArea(top: false, child: HerdPanel()),
               ),
             ],
           ),
