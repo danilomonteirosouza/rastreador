@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app/app/core/errors/result.dart';
 import 'package:app/app/domain/entities/broker_config.dart';
 import 'package:app/app/domain/entities/connection_status.dart';
+import 'package:app/app/domain/entities/device_ack.dart';
 import 'package:app/app/domain/entities/geo_point.dart';
 import 'package:app/app/domain/entities/telemetry_message.dart';
 import 'package:app/app/domain/repositories/telemetry_repository.dart';
@@ -20,6 +21,9 @@ class FakeTelemetryRepository implements TelemetryRepository {
   int connects = 0;
   final statusCtrl = StreamController<ConnectionStatus>.broadcast();
   final messageCtrl = StreamController<TelemetryMessage>.broadcast();
+  final ackCtrl = StreamController<DeviceAck>.broadcast();
+  @override
+  Stream<DeviceAck> get acks => ackCtrl.stream;
 
   @override
   Stream<ConnectionStatus> get status => statusCtrl.stream;
@@ -38,6 +42,14 @@ class FakeTelemetryRepository implements TelemetryRepository {
   Future<void> disconnect() async {}
   @override
   Future<void> dispose() async {}
+
+  final published = <(String, String, bool)>[];
+  Result<void> publishResult = const Success(null);
+  @override
+  Future<Result<void>> publish(String topic, String payload, {bool retain = false}) async {
+    published.add((topic, payload, retain));
+    return publishResult;
+  }
 }
 
 TelemetrySession sessionFor(FakeTelemetryRepository repo) => TelemetrySession(
@@ -47,6 +59,7 @@ TelemetrySession sessionFor(FakeTelemetryRepository repo) => TelemetrySession(
     );
 
 void main() {
+  deviceAckTests();
   const config = BrokerConfig(host: 'broker', username: 'u', password: 'p', topic: 'rastreador');
 
   test('connects and reports success', () async {
@@ -103,6 +116,28 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(s.state.lastPosition, const GeoPoint(-7.5, -35));
     expect(s.state.lastRaw, 'free text');
+    await s.close();
+  });
+}
+
+void deviceAckTests() {
+  test('device SMS ACKs become notices', () async {
+    final repo = FakeTelemetryRepository();
+    final s = sessionFor(repo);
+    repo.ackCtrl.add(DeviceAck.tryParse(
+        '{"type":"ack","cmd":"sms","status":"ok","detail":"geofence alert sent to ***3033","network":"4G"}')!);
+    await Future<void>.delayed(Duration.zero);
+    expect(s.state.notice, 'A placa enviou o SMS de alerta (saiu da área) para ***3033');
+
+    repo.ackCtrl.add(const DeviceAck(command: 'sms', status: 'failed', detail: 'SMS not sent: no signal'));
+    await Future<void>.delayed(Duration.zero);
+    expect(s.state.notice, 'A placa não conseguiu enviar o SMS: SMS not sent: no signal');
+
+    final before = s.state.noticeId;
+    repo.ackCtrl.add(const DeviceAck(command: 'ligarLed', status: 'ok', detail: 'executed'));
+    await Future<void>.delayed(Duration.zero);
+    expect(s.state.noticeId, before, reason: 'only SMS ACKs are shown');
+    expect(DeviceAck.tryParse('latitude: 1, longitude: 2'), isNull);
     await s.close();
   });
 }

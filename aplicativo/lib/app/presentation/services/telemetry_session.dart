@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app/app/core/errors/result.dart';
 import 'package:app/app/domain/entities/broker_config.dart';
 import 'package:app/app/domain/entities/connection_status.dart';
+import 'package:app/app/domain/entities/device_ack.dart';
 import 'package:app/app/domain/entities/geo_point.dart';
 import 'package:app/app/domain/entities/telemetry_message.dart';
 import 'package:app/app/domain/usecases/telemetry/connect_to_broker.dart';
@@ -73,6 +74,7 @@ class TelemetrySession extends Cubit<TelemetryState> {
     _subscriptions = [
       watchTelemetry.status.listen(_onStatus),
       watchTelemetry.messages.listen(_onMessage),
+      watchTelemetry.acks.listen(_onAck),
     ];
   }
 
@@ -110,6 +112,24 @@ class TelemetrySession extends Cubit<TelemetryState> {
     if (isClosed || _connecting || status == state.status) return;
     final lost = state.status.isConnected && status == ConnectionStatus.disconnected && !_userDisconnect;
     emit(state.copyWith(status: status, notice: lost ? 'MQTT desconectado' : null));
+  }
+
+  /// SMS sent by the device itself (or why it could not send) as a notice.
+  void _onAck(DeviceAck ack) {
+    if (isClosed || ack.command != 'sms') return;
+    emit(state.copyWith(notice: smsNotice(ack)));
+  }
+
+  /// User-facing text (Portuguese) for an SMS acknowledgment of the device.
+  static String smsNotice(DeviceAck ack) {
+    final to = RegExp(r'\*{3}\d+').firstMatch(ack.detail)?.group(0);
+    final suffix = to == null ? '' : ' para $to';
+    if (!ack.ok) return 'A placa não conseguiu enviar o SMS: ${ack.detail}';
+    final d = ack.detail;
+    if (d.contains('geofence alert')) return 'A placa enviou o SMS de alerta (saiu da área)$suffix';
+    if (d.contains('4G connection')) return 'A placa enviou o SMS de conexão ao 4G$suffix';
+    if (d.contains('test SMS')) return 'A placa enviou o SMS de teste$suffix';
+    return 'A placa enviou um SMS$suffix';
   }
 
   void _onMessage(TelemetryMessage message) {

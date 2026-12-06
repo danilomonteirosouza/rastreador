@@ -8,6 +8,7 @@ import 'package:app/app/core/time/clock.dart';
 import 'package:app/app/data/datasources/remote/mqtt_client_factory.dart';
 import 'package:app/app/domain/entities/broker_config.dart';
 import 'package:app/app/domain/entities/connection_status.dart';
+import 'package:app/app/domain/entities/device_ack.dart';
 import 'package:app/app/domain/entities/telemetry_message.dart';
 import 'package:app/app/domain/repositories/telemetry_repository.dart';
 import 'package:app/app/domain/services/position_parser.dart';
@@ -33,6 +34,8 @@ class MqttTelemetryRepository implements TelemetryRepository {
 
   final StreamController<ConnectionStatus> _statusController = StreamController.broadcast();
   final StreamController<TelemetryMessage> _messageController = StreamController.broadcast();
+  final StreamController<DeviceAck> _ackController = StreamController.broadcast();
+  String _ackTopic = '';
 
   MqttServerClient? _client;
   StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? _updates;
@@ -60,6 +63,9 @@ class MqttTelemetryRepository implements TelemetryRepository {
 
   @override
   ConnectionStatus get currentStatus => _status;
+
+  @override
+  Stream<DeviceAck> get acks => _ackController.stream;
 
   void _setStatus(ConnectionStatus value) {
     if (_status == value) return;
@@ -109,6 +115,8 @@ class MqttTelemetryRepository implements TelemetryRepository {
 
     _logger.info('Connected; subscribing to ${config.topic}');
     client.subscribe(config.topic, MqttQos.atMostOnce);
+    _ackTopic = '${config.topic}/ack';
+    client.subscribe(_ackTopic, MqttQos.atMostOnce); // device ACKs (e.g. SMS sent by the device)
     _updates = client.updates?.listen(
       _onMessages,
       onError: (Object e) => _logger.error('MQTT message stream error', e),
@@ -116,6 +124,23 @@ class MqttTelemetryRepository implements TelemetryRepository {
     );
     _setStatus(ConnectionStatus.connected);
     return const Success(null);
+  }
+
+  @override
+  Future<Result<void>> publish(String topic, String payload, {bool retain = false}) async {
+    final client = _client;
+    if (client == null || _status != ConnectionStatus.connected) {
+      return const Failure('Conecte-se ao servidor primeiro');
+    }
+    try {
+      final builder = MqttClientPayloadBuilder()..addUTF8String(payload);
+      client.publishMessage(topic, MqttQos.atLeastOnce, builder.payload!, retain: retain);
+      _logger.info('Published on $topic (${payload.length} bytes${retain ? ', retained' : ''})');
+      return const Success(null);
+    } catch (e) {
+      _logger.error('Publish failed on $topic', e);
+      return Failure('Falha ao publicar: $e', e);
+    }
   }
 
   /// Closes a client whose connection was superseded or cancelled.
@@ -132,6 +157,11 @@ class MqttTelemetryRepository implements TelemetryRepository {
       final message = received.payload;
       if (message is! MqttPublishMessage) continue;
       final raw = MqttPublishPayload.bytesToStringAsString(message.payload.message);
+      if (received.topic == _ackTopic) {
+        final ack = DeviceAck.tryParse(raw);
+        if (ack != null && !_ackController.isClosed) _ackController.add(ack);
+        continue;
+      }
       final position = _parser.parse(raw);
       _logger.info('Message on ${received.topic}: $raw');
       if (position == null) _logger.warn('Unrecognized position format');

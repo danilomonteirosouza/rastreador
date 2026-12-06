@@ -1,7 +1,7 @@
 name: app
 description: "BoviTrace – cattle tracking app."
 publish_to: 'none'
-version: 3.2.0+5
+version: 3.4.0+6
 
 environment:
   sdk: ^3.11.0

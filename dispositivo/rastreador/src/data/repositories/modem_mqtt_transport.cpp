@@ -136,23 +136,31 @@ bool ModemMqttTransport::acquireClient(const String& clientId) {
 bool ModemMqttTransport::waitResult(String& resp, const String& urc, uint32_t timeoutMs, const String& okLog) {
   const String success = "+" + urc + ": 0,0";
   const String anyResult = "+" + urc + ": 0,";
+  const unsigned int alreadyParsed = resp.length();  // earlier bytes were already handed to the parser
   unsigned long start = millis();
+  bool ok = false;
+  bool done = false;
 
-  while (millis() - start < timeoutMs) {
+  while (!done && millis() - start < timeoutMs) {
     modem_.drainInto(resp);
 
     if (resp.indexOf(success) >= 0) {
       log_.ok(okLog);
-      return true;
-    }
-    if (resp.indexOf(anyResult) >= 0 && resp.indexOf(success) < 0) {
+      ok = true;
+      done = true;
+    } else if (resp.indexOf(anyResult) >= 0) {
       log_.err(urc + " returned an error: " + flattenAtResponse(resp));
-      return false;
+      done = true;
+    } else {
+      modem_.idle();
     }
-    modem_.idle();
   }
-  log_.err("Timed out waiting for +" + urc);
-  return false;
+  if (!done) log_.err("Timed out waiting for +" + urc);
+
+  // Receptions that arrived together with the result (e.g. a retained message
+  // right after SUBACK) must reach the parser, not be dropped with [resp].
+  if (resp.length() > alreadyParsed) feed(resp.substring(alreadyParsed));
+  return ok;
 }
 
 bool ModemMqttTransport::connectBroker(const String& clientId) {
@@ -261,6 +269,8 @@ bool ModemMqttTransport::connect() {
     if (connectBroker(clientId)) {
       bool helloOk = publish(cfg::kTopicHello, cfg::kHelloMessage, 1, 60, false);
       bool subOk = subscribe(cfg::kTopicCommands, 1);
+      subOk = subscribe(cfg::kTopicConfig, 1) && subOk;
+      subOk = subscribe(cfg::kTopicSms, 1) && subOk;
 
       if (helloOk) log_.ok("Hello message published");
       else log_.warn("Failed to publish the hello message");
@@ -326,11 +336,16 @@ void ModemMqttTransport::processLine(const String& raw) {
     log_.info("GSM RX topic: " + rx_.topic);
     log_.info("GSM RX payload: " + rx_.payload);
 
-    // Copy before clearing: the handler may publish (and reuse the serial port).
-    String topic = rx_.topic;
-    String payload = rx_.payload;
+    // Queued: delivered from loop(), outside the parser (the handler may send AT commands).
+    if (queueCount_ < kQueueSize) {
+      int slot = (queueHead_ + queueCount_) % kQueueSize;
+      queueTopic_[slot] = rx_.topic;
+      queuePayload_[slot] = rx_.payload;
+      queueCount_++;
+    } else {
+      log_.warn("GSM MQTT reception queue full; message dropped: " + rx_.topic);
+    }
     rx_ = RxState();
-    if (handler_) handler_(topic, payload);
     return;
   }
 
@@ -340,20 +355,38 @@ void ModemMqttTransport::processLine(const String& raw) {
   }
 }
 
-void ModemMqttTransport::loop() {
-  while (modem_.available()) {
-    char c = modem_.readChar();
-    if (c == '\r') continue;
-
-    if (c == '\n') {
-      if (lineBuf_.length()) {
-        processLine(lineBuf_);
-        lineBuf_ = "";
-      }
-      continue;
+void ModemMqttTransport::feedChar(char c) {
+  if (c == '\r') return;
+  if (c == '\n') {
+    if (lineBuf_.length()) {
+      String line = lineBuf_;
+      lineBuf_ = "";
+      processLine(line);
     }
-
-    lineBuf_ += c;
-    if (lineBuf_.length() > 2048) lineBuf_ = "";
+    return;
   }
+  lineBuf_ += c;
+  if (lineBuf_.length() > 2048) lineBuf_ = "";
+}
+
+void ModemMqttTransport::feed(const String& chunk) {
+  for (unsigned int i = 0; i < chunk.length(); i++) feedChar(chunk[i]);
+}
+
+void ModemMqttTransport::deliverQueued() {
+  if (delivering_) return;  // a handler is running: the outer call keeps delivering
+  delivering_ = true;
+  while (queueCount_ > 0) {
+    String topic = queueTopic_[queueHead_];
+    String payload = queuePayload_[queueHead_];
+    queueHead_ = (queueHead_ + 1) % kQueueSize;
+    queueCount_--;
+    if (handler_) handler_(topic, payload);
+  }
+  delivering_ = false;
+}
+
+void ModemMqttTransport::loop() {
+  while (modem_.available()) feedChar(modem_.readChar());
+  deliverQueued();
 }

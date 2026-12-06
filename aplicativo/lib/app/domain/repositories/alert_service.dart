@@ -32,6 +32,10 @@ abstract interface class AlertService {
   Future<Result<void>> send({required AlertRecipient recipient, required String message});
 }
 
+/// Marker: the device itself sends the alerts (it checks the geofence with
+/// its own GPS), so the app does not send them; `send` is only used for tests.
+abstract interface class AlertsSentByDevice {}
+
 /// Optional capability: finds the recipient id by itself (e.g. the Telegram
 /// chat that last wrote to the bot).
 abstract interface class AlertRecipientDiscovery {

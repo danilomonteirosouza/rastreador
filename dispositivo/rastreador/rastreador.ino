@@ -18,7 +18,8 @@
  * Features: 4G ⇄ Wi-Fi failover with continuous supervision; native modem
  * MQTT(S) over 4G and PubSubClient over Wi-Fi; position published every
  * minute; remote commands with ACK and a priority window; SIM removal and
- * reinsertion debounce with automatic return to 4G.
+ * reinsertion debounce with automatic return to 4G; SMS alerts (4G connected,
+ * left the geofence, test) to the number set in the app (rastreador/config).
  *
  * Credentials: copy secrets.example.h to secrets.h (not versioned).
  */
@@ -36,11 +37,13 @@
 #include "src/data/repositories/a7670_gnss.h"
 #include "src/data/repositories/cellular_link.h"
 #include "src/data/repositories/modem_mqtt_transport.h"
+#include "src/data/repositories/modem_sms_sender.h"
 #include "src/data/repositories/wifi_link.h"
 #include "src/data/repositories/wifi_mqtt_transport.h"
 #include "src/domain/entities/network_state.h"
 #include "src/domain/usecases/command_processor.h"
 #include "src/domain/usecases/connectivity_manager.h"
+#include "src/domain/usecases/sms_alerts.h"
 #include "src/domain/usecases/tracker_service.h"
 
 // Uncomment to mirror ALL raw AT traffic on the serial monitor (debug only).
@@ -67,10 +70,12 @@ WifiLink wifi(cfg::kWifiSsid, cfg::kWifiPassword, network, priority, logger);
 ModemMqttTransport modemMqtt(modem, network, priority, logger);
 WifiMqttTransport wifiMqtt(wifi, network, priority, logger);
 A7670Gnss gnss(modem, logger);
+ModemSmsSender smsSender(modem, sim, logger);
 
 ConnectivityManager connectivity(cellular, wifi, sim, modemMqtt, wifiMqtt, network, priority, logger);
 CommandProcessor commands(outputs, cellular, wifi, network, priority, logger);
 TrackerService tracker(gnss, priority, logger);
+SmsAlerts smsAlerts(smsSender, cellular, network, logger);
 
 void wireDependencies() {
   // Long modem/Wi-Fi waits keep the Wi-Fi MQTT session and the priority window up to date.
@@ -81,12 +86,28 @@ void wireDependencies() {
   wifi.setIdleHook([]() { connectivity.serviceTransport(); });
 
   auto publish = [](const String& topic, const String& payload) { return connectivity.publish(topic, payload); };
-  auto onMessage = [](const String& topic, const String& payload) { commands.handle(topic, payload); };
+  auto onMessage = [](const String& topic, const String& payload) {
+    if (smsAlerts.handleMessage(topic, payload)) return;  // rastreador/config and rastreador/sms
+    // Positions on the topic (the device's own echo or a simulation published on
+    // the broker) go through the geofence check; they are not commands.
+    GeoPosition received;
+    if (topic == cfg::kTopicCommands && GeoPosition::parse(payload, received)) {
+      logger.info("Position received on the topic: " + payload);
+      smsAlerts.onPosition(received);
+      return;
+    }
+    commands.handle(topic, payload);
+  };
 
   modemMqtt.setMessageHandler(onMessage);
+  // Bytes read while sending AT commands go to the MQTT parser (no reception is lost).
+  modem.setUrcSink([](const String& chunk) { modemMqtt.feed(chunk); });
   wifiMqtt.setMessageHandler(onMessage);
   commands.setPublisher(publish);
   tracker.setPublisher(publish);
+  tracker.setPositionListener([](const GeoPosition& p) { smsAlerts.onPosition(p); });
+  smsAlerts.setPublisher(publish);
+  commands.setAlertsStatus([]() { return smsAlerts.statusJson(); });
   tracker.setReadyCheck([]() { return network.systemReady && connectivity.mqttConnected(); });
 }
 
@@ -141,6 +162,9 @@ void loop() {
   connectivity.serviceTransport();
 
   tracker.loop();
+  connectivity.serviceTransport();
+
+  smsAlerts.loop();
   connectivity.serviceTransport();
 
   delay(5);

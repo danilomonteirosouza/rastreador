@@ -21,6 +21,8 @@ class CommandProcessor {
       : actuator_(actuator), cellular_(cellular), wifi_(wifi), state_(state), priority_(priority), log_(log) {}
 
   void setPublisher(Publisher publisher) { publish_ = publisher; }
+  /// Extra JSON object added to the network report as "alerts" (optional).
+  void setAlertsStatus(std::function<String()> provider) { alertsStatus_ = provider; }
 
   /// Handles an incoming message: opens the priority window, runs the command
   /// (ligarMotor, desligarMotor, ligarLed, desligarLed, statusRede) and publishes the ACK.
@@ -40,4 +42,5 @@ class CommandProcessor {
   PriorityWindow& priority_;
   ILogger& log_;
   Publisher publish_;
+  std::function<String()> alertsStatus_;
 };

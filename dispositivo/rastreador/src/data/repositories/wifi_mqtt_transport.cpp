@@ -50,7 +50,8 @@ bool WifiMqttTransport::connect() {
       } else {
         log_.err("Failed to publish the hello message");
       }
-      if (client_.subscribe(cfg::kTopicCommands)) {
+      if (client_.subscribe(cfg::kTopicCommands) && client_.subscribe(cfg::kTopicConfig) &&
+          client_.subscribe(cfg::kTopicSms)) {
         log_.ok("Topic subscription done");
       } else {
         log_.err("Failed to subscribe to the topic");

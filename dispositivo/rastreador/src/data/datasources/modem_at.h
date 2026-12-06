@@ -19,6 +19,9 @@ class ModemAt {
 
   /// Runs while waiting for the modem (keeps the Wi-Fi MQTT session alive).
   void setIdleHook(std::function<void()> hook) { idleHook_ = hook; }
+  /// Receives every byte read while sending AT commands (flushed data and
+  /// answers), so unsolicited messages (e.g. MQTT receptions) are never lost.
+  void setUrcSink(std::function<void(const String&)> sink) { urcSink_ = sink; }
 
   /// Configures the modem control pins.
   void setupPins();
@@ -65,6 +68,7 @@ class ModemAt {
   TinyGsm gsm_;
   ILogger& log_;
   std::function<void()> idleHook_;
+  std::function<void(const String&)> urcSink_;
 };
 
 /// Turns an AT answer into a single readable log line.

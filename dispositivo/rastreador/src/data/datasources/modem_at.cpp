@@ -23,7 +23,9 @@ void ModemAt::idle() {
 }
 
 void ModemAt::flush() {
-  while (at_.available()) at_.read();
+  String pending;
+  while (at_.available()) pending += static_cast<char>(at_.read());
+  if (urcSink_ && pending.length()) urcSink_(pending);
 }
 
 void ModemAt::drainInto(String& resp) {
@@ -56,6 +58,7 @@ bool ModemAt::sendExpectLogged(const String& cmd, const String& shownCmd, const 
   // The modem echoes commands: a masked command (e.g. with the MQTT password)
   // must not reappear in the answer that is logged or handed to the caller.
   if (shownCmd != cmd) resp.replace(cmd, shownCmd);
+  if (urcSink_ && resp.length()) urcSink_(resp);
 
   String logResp = flattenAtResponse(resp);
   if (logResp.length()) {
@@ -74,6 +77,7 @@ bool ModemAt::sendRaw(const String& data, uint32_t timeoutMs, String* fullResp) 
 
   String resp;
   bool ok = waitFor(resp, timeoutMs, "OK", "ERROR");
+  if (urcSink_ && resp.length()) urcSink_(resp);
   String logResp = flattenAtResponse(resp);
   if (logResp.length()) log_.info("Payload => " + logResp);
 

@@ -17,12 +17,15 @@ class TrackerService {
  public:
   using Publisher = std::function<bool(const String& topic, const String& payload)>;
   using ReadyCheck = std::function<bool()>;
+  using PositionListener = std::function<void(const GeoPosition&)>;
 
   TrackerService(IPositionProvider& gnss, PriorityWindow& priority, ILogger& log) : gnss_(gnss), priority_(priority), log_(log) {}
 
   void setPublisher(Publisher publisher) { publish_ = publisher; }
   /// `true` when the system is ready and MQTT is connected.
   void setReadyCheck(ReadyCheck ready) { ready_ = ready; }
+  /// Called with every valid GPS position (e.g. the device-side geofence).
+  void setPositionListener(PositionListener listener) { onPosition_ = listener; }
 
   /// Starts the first cycle (end of setup).
   void begin();
@@ -40,6 +43,7 @@ class TrackerService {
   ILogger& log_;
   Publisher publish_;
   ReadyCheck ready_;
+  PositionListener onPosition_;
 
   State state_ = State::Idle;
   unsigned long nextReadAt_ = 0;

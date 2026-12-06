@@ -32,6 +32,8 @@ constexpr const char* kTopicHello = "firstAttemptConnection";
 constexpr const char* kHelloMessage = "Communication working properly";
 constexpr const char* kTopicAck = "rastreador/ack";
 constexpr const char* kTopicStatus = "rastreador/status";  // answer to the "statusRede" command
+constexpr const char* kTopicConfig = "rastreador/config";  // retained alert config from the app (subscribed)
+constexpr const char* kTopicSms = "rastreador/sms";        // test SMS request from the app (subscribed)
 constexpr const char* kModemCaFilename = "hivemq_ca.pem";
 
 // ---------------------------------------------------------------- timings

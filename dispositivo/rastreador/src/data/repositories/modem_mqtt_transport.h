@@ -22,6 +22,8 @@ class ModemMqttTransport : public IMessageTransport {
   /// Reads unsolicited modem lines (received messages, disconnection).
   void loop() override;
   void setMessageHandler(MessageHandler handler) override { handler_ = handler; }
+  /// Bytes the modem channel read on its own (see ModemAt::setUrcSink).
+  void feed(const String& chunk);
 
   bool publish(const String& topic, const String& payload, int qos, int timeoutSec, bool retained);
   bool subscribe(const String& topic, int qos = 1);
@@ -37,12 +39,23 @@ class ModemMqttTransport : public IMessageTransport {
   /// Waits for "+<urc>: 0,0" (success) or "+<urc>: 0,<error>".
   bool waitResult(String& resp, const String& urc, uint32_t timeoutMs, const String& okLog);
   void processLine(const String& raw);
+  void feedChar(char c);
+  void deliverQueued();
 
   ModemAt& modem_;
   NetworkState& state_;
   PriorityWindow& priority_;
   ILogger& log_;
   MessageHandler handler_;
+
+  // Received messages wait here and are handed to [handler_] from loop(), so a
+  // handler that sends AT commands never runs inside the line parser.
+  static constexpr int kQueueSize = 8;
+  String queueTopic_[kQueueSize];
+  String queuePayload_[kQueueSize];
+  int queueHead_ = 0;
+  int queueCount_ = 0;
+  bool delivering_ = false;
 
   bool connected_ = false;
   bool serviceStarted_ = false;

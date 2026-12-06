@@ -72,6 +72,7 @@ String CommandProcessor::buildNetworkStatus() {
   json += "\"summary\":" + jsonString(summary) + ",";
   json += "\"cellular\":" + linkJson(cell, true) + ",";
   json += "\"wifi\":" + linkJson(wifi, false) + ",";
+  if (alertsStatus_) json += "\"alerts\":" + alertsStatus_() + ",";
   json += "\"millis\":" + String(millis());
   json += "}";
   return json;

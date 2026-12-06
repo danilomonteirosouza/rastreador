@@ -55,6 +55,10 @@ class NotifyTrackerEvent {
       _logger.info('Event without alert: ${event.runtimeType}');
       return Future.value(const Success(null));
     }
+    if (_registry.resolve(serviceId) is AlertsSentByDevice) {
+      _logger.info('Alert ${event.runtimeType} is sent by the device itself');
+      return Future.value(const Success(null));
+    }
     return deliverAlert(
         registry: _registry, logger: _logger, serviceId: serviceId, recipient: recipient, message: message);
   }

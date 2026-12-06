@@ -180,8 +180,10 @@ The two parts are independent: they are built with different tools and only talk
 | Topic | Published by | Subscribed by | Content |
 |---|---|---|---|
 | `rastreador` | device | app **and** device | GNSS position (text) and, in the other direction, commands to the device |
-| `rastreador/ack` | device | – (available for monitoring) | command acknowledgment (JSON) |
+| `rastreador/ack` | device | app (SMS notices) | command and SMS acknowledgments (JSON) |
 | `rastreador/status` | device | – (available for monitoring) | network report, answer to the `statusRede` command (JSON) |
+| `rastreador/config` | app (**retained**) | device | SMS recipient and geofence for the device's own SMS alerts (JSON, 5.15) |
+| `rastreador/sms` | app | device | request for a test SMS ("Enviar teste") (JSON) |
 | `firstAttemptConnection` | device | – | `Communication working properly`, published on every successful MQTT connection |
 
 ### 4.3 Message formats
@@ -228,6 +230,16 @@ latitude: -7.5612345, longitude: -35.0012345
 | `wifi.name` | Wi-Fi network (SSID) |
 | `signal_dbm` | signal in dBm, or `null` when unknown |
 
+**Device alert config** (`rastreador/config`, published **retained** by the app; the device keeps it only in memory):
+
+```json
+{"sms_to":"5581999999999","fence":{"lat":-7.5805602,"lng":-35.0513954,"radius_m":800}}
+```
+
+`sms_to` empty = the device sends no SMS; `fence` is `null` until the app defines the center.
+
+**Test SMS request** (`rastreador/sms`): `{"text":"..."}`. **SMS acknowledgment** (`rastreador/ack`): `{"type":"ack","cmd":"sms","status":"ok","detail":"geofence alert sent to ***9999",...}` – `status` `failed` brings the reason (e.g. `SMS not sent: not registered on a cellular network`).
+
 **Formats accepted by the app** (tried in order – `CompositePositionParser`):
 
 1. `latitude: <num>, longitude: <num>` (case-insensitive) – firmware format;
@@ -244,7 +256,7 @@ Coordinates outside ±90 / ±180 are discarded.
 | Device → broker over Wi-Fi (PubSubClient) | 0 (PubSubClient publishes at QoS 0) |
 | Broker → app | 0 (`MqttQos.atMostOnce`) |
 
-> The device publishes positions to and subscribes to the same `rastreador` topic, so it also receives its own positions. They match no command and produce an `ignored` acknowledgment on `rastreador/ack`, with no side effect.
+> The device publishes positions to and subscribes to the same `rastreador` topic. Positions received on the topic (its own echo, or a simulation published on the broker) go through the device's geofence check (5.15); they are not commands and get no ACK.
 
 ---
 
@@ -305,13 +317,13 @@ The firmware follows **SOLID** and **Clean Architecture**: the business rules (t
 flowchart TB
     INO["rastreador.ino<br/>composition root"]
     subgraph DOMAIN["src/domain"]
-        UC["usecases/<br/>ConnectivityManager · TrackerService · CommandProcessor"]
-        REPO["repositories/ (contracts)<br/>INetworkLink · IMessageTransport · IPositionProvider<br/>IActuator · ISimMonitor"]
+        UC["usecases/<br/>ConnectivityManager · TrackerService · CommandProcessor · SmsAlerts"]
+        REPO["repositories/ (contracts)<br/>INetworkLink · IMessageTransport · IPositionProvider<br/>IActuator · ISimMonitor · ISmsSender"]
         ENT["entities/<br/>GeoPosition · NetworkState"]
     end
     subgraph DATA["src/data"]
         DS["datasources/<br/>ModemAt · SimMonitor · GpioActuator"]
-        RP["repositories/<br/>CellularLink · WifiLink · ModemMqttTransport<br/>WifiMqttTransport · A7670Gnss"]
+        RP["repositories/<br/>CellularLink · WifiLink · ModemMqttTransport<br/>WifiMqttTransport · A7670Gnss · ModemSmsSender"]
     end
     CORE["src/core<br/>platform · config (app_config, root_ca) · logging · utils (PriorityWindow)"]
     INO --> UC & DS & RP
@@ -330,6 +342,7 @@ flowchart TB
 | `core/config/root_ca.*` | `kRootCa` | ISRG Root X1 certificate (TLS) |
 | `core/logging/logger.*` | `ILogger`, `SerialLogger` | `[millis ms] [INFO/OK/WARN/ERROR]` serial log |
 | `core/utils/priority_window.h` | `PriorityWindow` | 5 s window that pauses non-critical tasks after a command |
+| `core/utils/json_field.h` · `geo_math.h` | `json::`, `geo::` | flat JSON field reader; haversine distance |
 | `domain/entities/` | `GeoPosition`, `NetworkState` | position (payload format) and active interface |
 | `domain/repositories/` | `INetworkLink`, `IMessageTransport`, `IPositionProvider`, `IActuator`, `ISimMonitor` | contracts used by the use cases |
 | `domain/usecases/connectivity_manager.*` | `ConnectivityManager` | boot (4G or Wi-Fi), supervision every 15 s, failover, `ensureMqtt`, unified publishing |
@@ -343,6 +356,8 @@ flowchart TB
 | `data/repositories/modem_mqtt_transport.*` | `ModemMqttTransport` | native A7670 MQTT(S): certificate, TLS, CONNECT, PUB, SUB, `+CMQTTRX*` reception |
 | `data/repositories/wifi_mqtt_transport.*` | `WifiMqttTransport` | PubSubClient over `WiFiClientSecure` |
 | `data/repositories/a7670_gnss.*` | `A7670Gnss` | turns GNSS on and parses `AT+CGNSSINFO` |
+| `data/repositories/modem_sms_sender.*` | `ModemSmsSender` | SMS in text mode (`AT+CMGF=1`, `AT+CMGS`) |
+| `domain/usecases/sms_alerts.*` | `SmsAlerts` | device-side SMS alerts: config from the app, geofence check, 4G-connected notice, test SMS (5.15) |
 
 **Dependency rule:** `domain` includes only `core` and `domain`; `data` implements the domain contracts; only `rastreador.ino` knows the concrete classes. To swap a part (another modem, GPS or transport), implement the matching contract and change only the composition in `rastreador.ino`.
 
@@ -409,12 +424,12 @@ On every interface switch, the previous MQTT client is closed and the new one is
 | Connection | `AT+CMQTTCONNECT=0,"tcp://<server>:8883",60,1,"<user>","<password>"` – 60 s keep-alive, clean session; success = `+CMQTTCONNECT: 0,0` |
 | Publish | `AT+CMQTTTOPIC` → `AT+CMQTTPAYLOAD` → `AT+CMQTTPUB=0,1,60,0` (QoS 1, not retained); success = `+CMQTTPUB: 0,0` |
 | Subscribe | `AT+CMQTTSUBTOPIC=0,<len>,1` → `AT+CMQTTSUB=0`; success = `+CMQTTSUB: 0,0` |
-| Reception | unsolicited `+CMQTTRXSTART` → `+CMQTTRXTOPIC` → `+CMQTTRXPAYLOAD` → `+CMQTTRXEND`, assembled in `ModemMqttTransport::processLine` |
+| Reception | unsolicited `+CMQTTRXSTART` → `+CMQTTRXTOPIC` → `+CMQTTRXPAYLOAD` → `+CMQTTRXEND`, assembled in `ModemMqttTransport::processLine` and queued; the queue is delivered from the main loop. Bytes read while other AT commands run (flushes, answers, `waitResult`) are handed to the same parser (`ModemAt::setUrcSink`), so no reception is lost – e.g. the retained config that arrives right after `SUBACK` |
 | Drop | `+CMQTTDISC` marks the session as disconnected; `ConnectivityManager::ensureMqtt` reconnects |
 | Shutdown | `AT+CMQTTDISC=0,120` → `AT+CMQTTREL=0` → `AT+CMQTTSTOP` |
 
 - **Client ID:** `ESP32-A7670E-<ESP32 MAC in hex>` (unique per board).
-- **On connect:** publishes `Communication working properly` to `firstAttemptConnection` and subscribes to `rastreador`.
+- **On connect:** publishes `Communication working properly` to `firstAttemptConnection` and subscribes to `rastreador`, `rastreador/config` and `rastreador/sms` (same on Wi-Fi).
 - **Password out of the log:** the serial monitor shows `AT+CMQTTCONNECT` with the password masked (`********`); the command sent to the modem is unchanged.
 
 ### 5.9 MQTT over Wi-Fi
@@ -456,6 +471,7 @@ Messages received on `rastreador` (command names are protocol values):
 | `ligarLed` | GPIO 33 low (on) | `status: ok` |
 | `desligarLed` | GPIO 33 high (off) | `status: ok` |
 | `statusRede` | publishes the network report on `rastreador/status` (4.3) | `status: ok`, `detail: network status published` |
+| `latitude: X, longitude: Y` | geofence check (5.15), e.g. a simulated position | no ACK |
 | anything else | none | `status: ignored` |
 
 Every received message opens a **5 s priority window**: non-critical tasks (supervision, reconnections, GNSS) wait so the command is handled immediately.
@@ -496,6 +512,22 @@ All constants live in `src/core/config/app_config.h` (namespace `cfg`).
 2. Check the board selected in `utilities.h` (section 5.1).
 3. Open `dispositivo/rastreador/rastreador.ino` in the Arduino IDE (`src/` is included automatically), select **ESP32 Dev Module** and the serial port.
 4. Upload; open the serial monitor at 115200 to follow the boot.
+
+
+### 5.15 SMS alerts sent by the device
+
+The device sends SMS through its own SIM (Vivo, TIM or Claro), **without the app having to stay open**:
+
+| When | SMS text (plain ASCII, up to 160 characters) |
+|---|---|
+| 4G comes up (once per boot) | `BoviTrace: rastreador conectado ao 4G VIVO (sinal -87 dBm).` |
+| a position falls outside the geofence (once per exit; re-armed when it comes back) | `BoviTrace ALERTA: rastreador saiu da area. Dist 1496 m (raio 800 m). Local: https://maps.google.com/?q=<lat>,<lng>` |
+| test requested by the app (`rastreador/sms`) | the text sent by the app |
+
+- **No number stored on the device:** the app publishes the recipient and the geofence **retained** on `rastreador/config` (6.9); the broker hands it over on every device connection and the device keeps it only in memory. Changing the number or the area in the app is enough.
+- **Positions checked:** every GPS fix and every position received on the `rastreador` topic. Publishing a position outside the area on the broker simulates an exit (the app reacts too).
+- **Sending:** from the main loop (never inside the MQTT callback), only when the SIM is registered on a cellular network; up to 5 tries, 60 s apart. Each result is acknowledged on `rastreador/ack` (`cmd: sms`) with the recipient masked (`***3033`).
+- `statusRede` includes `"alerts":{"sms_to":"***3033","fence":{...},"outside":false}`.
 
 ---
 
@@ -553,19 +585,19 @@ flowchart LR
 | `core/constants` | `AppConstants` (default topic, 500 m radius, 60 s offline threshold, 5 s monitor tick, splash duration), `StorageKeys` |
 | `core/errors` | `Result`, `Success`, `Failure` |
 | `core/logging` · `core/time` | `Logger` (`ConsoleLogger`, `SilentLogger`) · `Clock` |
-| `core/utils` | `GeoMath` (haversine), `TextValidators` (name, e-mail, password, strength) |
+| `core/utils` | `GeoMath` (haversine), `TextValidators` (name, e-mail, password, strength), `PhoneNumber`, `SmsText` (plain-ASCII single SMS) |
 | `core/modules` | `PageModule` – the screen contract |
-| `domain/entities` | `GeoPoint`, `User`, `AppSettings`, `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `Geofence`, `TrackerEvent`, `AlertRecipient` |
-| `domain/repositories` | contracts: `AuthRepository`, `TelemetryRepository`, `SettingsRepository`, `AlertService` (+ `AlertRecipientDiscovery`), `PasswordHasher` |
+| `domain/entities` | `GeoPoint`, `User`, `AppSettings`, `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `Geofence`, `TrackerEvent`, `AlertRecipient`, `DeviceConfig`, `DeviceAck` |
+| `domain/repositories` | contracts: `AuthRepository`, `TelemetryRepository`, `SettingsRepository`, `AlertService` (+ `AlertRecipientDiscovery`, `AlertsSentByDevice`), `PasswordHasher` |
 | `domain/services` | `GeofenceMonitor`, `OfflineWatchdog`, `PositionParser` strategies, `AlertServiceRegistry` |
-| `domain/usecases` | `auth/` (login, register, logout, restore session) · `telemetry/` (connect, disconnect, watch) · `monitoring/` (evaluate position, check silence, recenter, set radius, reset alerts) · `alerts/` (notify tracker event, send test alert, discover alert chat, message formatter) · `settings/` (load, save) |
+| `domain/usecases` | `auth/` (login, register, logout, restore session) · `telemetry/` (connect, disconnect, watch) · `monitoring/` (evaluate position, check silence, recenter, set radius, reset alerts) · `alerts/` (notify tracker event, send test alert, discover alert chat, publish device config, message formatter) · `settings/` (load, save) |
 | `data/datasources` | `local/` (SQLite users/session, shared_preferences) · `remote/` (MQTT client factory) · `device/` (SMS through the phone's SIM) |
 | `data/models` | `UserModel`, `SettingsModel` |
 | `data/repositories` | `LocalAuthRepository`, `MqttTelemetryRepository`, `PrefsSettingsRepository` |
-| `data/services` | `Pbkdf2PasswordHasher`; `alerts/` – the five `AlertService` implementations (6.9) |
+| `data/services` | `Pbkdf2PasswordHasher`; `alerts/` – the six `AlertService` implementations (6.9) |
 | `presentation/di` | `injection.dart` – the **global** injection |
 | `presentation/navigation` | `Routes`, `AppRouter` (GoRouter), `AppNavigator` (safe navigation) |
-| `presentation/services` | app-wide services: `AuthSession`, `SettingsStore`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher` |
+| `presentation/services` | app-wide services: `AuthSession`, `SettingsStore`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher`, `DeviceConfigSync` |
 | `presentation/shared` | design system: `theme/`, `animations/`, `map/`, `widgets/` |
 | `presentation/pages/<screen>/` | one module per screen: `*_module.dart`, `*_injection.dart`, `*_controller.dart`, `*_page.dart`, `widgets/` |
 
@@ -643,7 +675,7 @@ flowchart LR
 | Security | `secure = true`, `SecurityContext.defaultContext` (system certificates) |
 | Keep-alive / timeout | 20 s / 10 s |
 | Client ID | `<user>-app-<random code>`, fixed while the app runs (two phones with the same user do not kick each other out) |
-| Subscription | configured topic (default `rastreador`), QoS 0 |
+| Subscription | configured topic (default `rastreador`) and `<topic>/ack` (device SMS notices), QoS 0 |
 
 **Connection rules:**
 
@@ -698,6 +730,7 @@ Services that can find the recipient by themselves also implement `AlertRecipien
 | CallMeBot (`callmebot`) | automatic: `GET https://api.callmebot.com/whatsapp.php?phone=+<number>&text=…&apikey=…` | phone + personal key | free (personal use, not official) | each recipient activates CallMeBot once and pastes the key |
 | WhatsApp Cloud API – Meta (`whatsapp_cloud`) | automatic: `POST https://graph.facebook.com/v23.0/<phone-number-id>/messages` with an approved template; the alert text goes in the body variable `{{1}}` (line breaks become ` · `) | phone | paid per message | Meta Business account, dedicated number, approved template; credentials in `secrets.dart` |
 | Telegram bot (`telegram`) | automatic: `POST https://api.telegram.org/bot<token>/sendMessage` | chat id (**Detectar** reads it from `getUpdates`) | free | bot created with @BotFather; token in `secrets.dart` |
+| SMS by the tracker – board SIM (`device_sms`) | **the device sends it** (5.15): the app only publishes the recipient and the geofence, retained, on `<topic>/config` (`DeviceConfigSync`, whenever they change and on every connection); alerts work even with the app closed. "Enviar teste" publishes `{"text":…}` on `<topic>/sms`. The app does not send these alerts itself (`AlertsSentByDevice`) and shows the device's SMS acknowledgments as notices ("A placa enviou o SMS de alerta…") | phone | per the board SIM plan | none on the board: the number is never stored there |
 | SMS – phone SIM (`sms`) | automatic on Android through `SmsManager` (`MainActivity.kt`, channel `bovitrace/sms`), waiting for the "sent" report of every part; without the `SEND_SMS` permission, or on iPhone, opens the SMS app with the message ready | phone | per the phone's plan | the permission is requested once |
 
 Phone numbers keep digits only and must include the **country and area codes** (e.g. `5581999999999`); services that need it get the `+` prefix (`PhoneNumber.international`). Without the required field the app shows, e.g., "Defina o telefone de notificação para enviar alertas".
@@ -795,7 +828,7 @@ cd aplicativo
 cp lib/secrets.example.dart lib/secrets.dart   # and fill it in (section 7)
 flutter pub get
 flutter analyze                                # static analysis (no issues)
-flutter test                                   # 80 tests (unit + architecture)
+flutter test                                   # 86 tests (unit + architecture)
 dart run tool/check_page_removal.dart          # proves every screen can be removed
 flutter run                                    # phone connected over USB
 flutter build apk --release                    # Android APK
@@ -895,10 +928,11 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 
 ## 10. Known limitations
 
-- **Alerts need the app open:** monitoring runs in the app; there is no server or background service yet. The `AlertService` contract is ready to be reused by a server that monitors 24 h.
+- **Alerts need the app open** – except **SMS by the tracker**, which the device checks and sends by itself. The other services run in the app; there is no server or background service yet.
 - **WhatsApp Cloud API token inside the app:** acceptable for the prototype; for production, move that service to a server and keep the token there.
 - **CallMeBot** is free but not official and does not guarantee delivery; use it for tests and classes.
-- **SMS from the phone only:** the device itself does not send SMS yet.
+- **Device SMS:** plain ASCII, one SMS (160 characters); sent only with cellular registration. The "no data for 60 s" alert still comes only from the app (a silent device cannot warn).
+- **Broker access = alert control:** anyone with the HiveMQ credentials can change `rastreador/config` or publish positions (and trigger SMS); keep the credentials private.
 - **No dedicated tamper sensor:** tampering is inferred from the lack of data (60 s).
 - **One tracker at a time:** the app follows one topic; there is no route history.
 - **Offline threshold vs. device cadence:** the app's 60 s threshold is close to the publishing interval (~60 s + fix time), which may cause false offline alerts when the fix is slow.
@@ -907,7 +941,6 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 - **App identity:** the Android package is still `com.example.app`.
 - **Local accounts:** app accounts exist only on the phone, with no sync or password recovery.
 - **Manual connection:** the app does not connect to the broker automatically on launch.
-- **The device subscribes to the topic it publishes to:** its own (and test) positions arrive as "commands" and get an `ignored` ACK; harmless, but extra traffic.
 - **Broker:** the **HiveMQ Cloud Serverless** plan used by the prototype will be **retired by HiveMQ on December 31, 2026**; migrate to another MQTT broker and update `secrets.h` and `secrets.dart`.
 
 ---
@@ -915,7 +948,7 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 ## 11. Next steps
 
 1. **Second stage:** adapt the device into an ear tag and fit it to the animal with specialized technical staff.
-2. Server that monitors 24 h and sends the alerts with the same `AlertService` contract; SMS straight from the device; a dedicated tamper sensor.
+2. Server that monitors 24 h and sends the other alerts with the same `AlertService` contract; a dedicated tamper sensor.
 3. Battery reading (`BOARD_BAT_ADC_PIN` on the T-A7670) and power saving, for autonomy tests.
 4. 3D-printed enclosure and replication on the T-A7670SA boards.
 5. App with several animals, route history and background notifications.
@@ -938,6 +971,7 @@ This README and the [User Manual](USER_MANUAL.md) describe the code **exactly as
 | v3.1 | 12/2026 | app reorganized into `lib/app/{core,domain,data,presentation}` with one isolated module per screen (`PageModule`), `get_it` injection and `go_router` navigation; architecture and screen-removal checks; firmware reorganized into `src/{core,domain,data}` with use cases depending only on contracts (new `ISimMonitor`); all code, logs (including ACK details) and documentation in American English; 59 tests |
 | v3.2 | 12/2026 | selectable alert service through the `AlertService` contract and `AlertServiceRegistry`: WhatsApp (open chat), CallMeBot, WhatsApp Cloud API (Meta), Telegram bot and SMS through the phone's SIM (native Android channel); **Enviar teste** and Telegram chat detection in the settings; 80 tests |
 | v3.3 | 12/2026 | firmware: APN chosen from the SIM IMSI (no more trying every carrier), Claro APN updated to `claro.com.br`, registration wait of 120 s with the radio restarted only after 60 s without signal; new `statusRede` command with the network report on `rastreador/status` |
+| v3.4 | 12/2026 | SMS sent by the device through its own SIM: 4G-connected notice, geofence alert checked by the device with its GPS (works with the app closed) and test SMS; recipient and geofence handed over by the app, retained on `rastreador/config` (nothing stored on the board); positions on the topic go through the device's geofence (simulation); no MQTT reception lost over 4G (bytes read by other AT commands reach the parser; receptions queued); app: **SMS pelo rastreador** service, `DeviceConfigSync` and notices for the device's SMS; 86 tests |
 
 ---
 

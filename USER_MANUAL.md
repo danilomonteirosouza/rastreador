@@ -214,6 +214,7 @@ In **Configurações → Alertas**, tap a service. The fields it needs appear be
 | **WhatsApp Cloud API (Meta)** | the message arrives on WhatsApp by itself, sent by an official business number | paid per message (about BRL 0.035 in Brazil, December 2026) | phone; the technician sets up the Meta account in `secrets.dart` |
 | **Telegram (bot)** | the message arrives on Telegram by itself | free | chat id (tap **Detectar**) |
 | **SMS (chip do celular)** | the phone sends an SMS **by itself** through its own SIM | per your phone plan (many plans include unlimited SMS) | phone with country and area codes |
+| **SMS pelo rastreador (chip da placa)** | **the tracker** sends the SMS through its own SIM: when it leaves the area (even with the app closed) and when its 4G connects | per the board SIM plan | phone with country and area codes |
 
 Greyed-out services still need credentials in `secrets.dart` (ask whoever builds the app).
 
@@ -228,6 +229,8 @@ Greyed-out services still need credentials in `secrets.dart` (ask whoever builds
 3. In the app, tap **Detectar**: the chat id is filled in automatically. Then tap **ENVIAR TESTE**.
 
 **SMS – first time:** when you tap **ENVIAR TESTE** (or on the first alert), Android asks for permission to send SMS: tap **Allow**. If you deny it, the SMS app opens with the message ready for you to send; you can allow it later in Android Settings → Apps → BoviTrace → Permissions.
+
+**SMS pelo rastreador – how it works:** the app hands the phone number and the area to the tracker through the server (nothing is recorded on the board). Keep the app connected at least once after choosing this service, and again whenever you change the number or move the area. Then the tracker itself checks every GPS position and sends the SMS; the app shows "A placa enviou o SMS de alerta…" when it is connected. **ENVIAR TESTE** asks the tracker to send a test SMS now (the tracker needs cellular signal).
 
 **WhatsApp Cloud API (Meta):** requires a Meta Business account, a phone number dedicated to sending and an approved message template with one variable. This is a technician's task; see the README, section 6.9.
 
@@ -341,7 +344,7 @@ No. Accounts are stored only on the phone where they were created.
 WhatsApp (open chat), CallMeBot and Telegram are free. SMS costs what your phone plan charges (often included). The official WhatsApp Cloud API (Meta) is paid per message.
 
 **Do I receive alerts with the app closed?**
-Not yet. Keep the app open during monitoring; a server that monitors 24 h is planned.
+Yes, with **SMS pelo rastreador**: the tracker checks the area and sends the SMS by itself. The other services (WhatsApp, Telegram, phone SMS) need the app open.
 
 **Can I use another map, including a paid one?**
 Yes. The app accepts other map services; a technician only needs to add the service (with its key) as described in the README, section 6.10.

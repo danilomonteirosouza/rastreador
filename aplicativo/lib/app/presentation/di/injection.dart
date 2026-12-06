@@ -10,6 +10,7 @@ import 'package:app/app/data/repositories/mqtt_telemetry_repository.dart';
 import 'package:app/app/data/repositories/prefs_settings_repository.dart';
 import 'package:app/app/data/services/pbkdf2_password_hasher.dart';
 import 'package:app/app/data/services/alerts/callmebot_alert_service.dart';
+import 'package:app/app/data/services/alerts/device_sms_alert_service.dart';
 import 'package:app/app/data/services/alerts/sms_alert_service.dart';
 import 'package:app/app/data/services/alerts/telegram_alert_service.dart';
 import 'package:app/app/data/services/alerts/whatsapp_cloud_alert_service.dart';
@@ -25,6 +26,7 @@ import 'package:app/app/domain/services/offline_watchdog.dart';
 import 'package:app/app/domain/services/position_parser.dart';
 import 'package:app/app/domain/usecases/alerts/discover_alert_chat.dart';
 import 'package:app/app/domain/usecases/alerts/notify_tracker_event.dart';
+import 'package:app/app/domain/usecases/alerts/publish_device_config.dart';
 import 'package:app/app/domain/usecases/alerts/send_test_alert.dart';
 import 'package:app/app/domain/usecases/auth/login_user.dart';
 import 'package:app/app/domain/usecases/auth/logout_user.dart';
@@ -48,6 +50,7 @@ import 'package:app/app/presentation/pages/settings/settings_module.dart';
 import 'package:app/app/presentation/pages/splash/splash_module.dart';
 import 'package:app/app/presentation/services/alert_dispatcher.dart';
 import 'package:app/app/presentation/services/auth_session.dart';
+import 'package:app/app/presentation/services/device_config_sync.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/services/telemetry_session.dart';
 import 'package:app/app/presentation/services/tracker_monitor.dart';
@@ -114,6 +117,7 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
             ),
             TelegramAlertService(botToken: kTelegramBotToken),
             const SmsAlertService(),
+            DeviceSmsAlertService(repository: getIt(), baseTopic: () => getIt<SettingsStore>().state.topic),
           ],
           defaultId: WhatsAppLinkAlertService.serviceId,
         ));
@@ -138,7 +142,8 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     ..registerFactory(() => ResetMonitoringAlerts(getIt(), getIt()))
     ..registerFactory(() => NotifyTrackerEvent(registry: getIt(), logger: getIt()))
     ..registerFactory(() => SendTestAlert(registry: getIt(), logger: getIt()))
-    ..registerFactory(() => DiscoverAlertChat(getIt()));
+    ..registerFactory(() => DiscoverAlertChat(getIt()))
+    ..registerFactory(() => PublishDeviceConfig(getIt()));
 
   // ---------------------------------------------------------------- app-wide services
   final settings = SettingsStore(initial: defaults, loadSettings: getIt(), saveSettings: getIt());
@@ -168,6 +173,14 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
   ));
   getIt
     ..registerSingleton(AlertDispatcher(monitor: getIt(), settings: getIt(), notifyTrackerEvent: getIt()))
+    ..registerSingleton(DeviceConfigSync(
+      settings: getIt(),
+      telemetry: getIt(),
+      monitor: getIt(),
+      registry: getIt(),
+      publishDeviceConfig: getIt(),
+      logger: getIt(),
+    ))
     // Available map services. To add one (even a paid service), extend
     // TileMapProvider/MapProvider and list it here.
     ..registerSingleton(MapProviderRegistry(
