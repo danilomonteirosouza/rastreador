@@ -1,11 +1,11 @@
-// Copie este arquivo para "secrets.h" (nao versionado) e preencha com suas credenciais.
+// Copy this file to "secrets.h" (not versioned) and fill in your credentials.
 #pragma once
 
-// Wi-Fi usado como alternativa quando o 4G nao estiver disponivel
-#define WIFI_SSID      "SEU_WIFI"
-#define WIFI_PASSWORD  "SUA_SENHA_WIFI"
+// Wi-Fi used as a fallback when 4G is not available
+#define WIFI_SSID      "YOUR_WIFI"
+#define WIFI_PASSWORD  "YOUR_WIFI_PASSWORD"
 
-// HiveMQ Cloud (MQTT sobre TLS, porta 8883)
-#define MQTT_SERVER    "SEU_CLUSTER.s2.eu.hivemq.cloud"
-#define MQTT_USER      "SEU_USUARIO"
-#define MQTT_PASSWORD  "SUA_SENHA_MQTT"
+// HiveMQ Cloud (MQTT over TLS, port 8883)
+#define MQTT_SERVER    "YOUR_CLUSTER.s2.eu.hivemq.cloud"
+#define MQTT_USER      "YOUR_USER"
+#define MQTT_PASSWORD  "YOUR_MQTT_PASSWORD"

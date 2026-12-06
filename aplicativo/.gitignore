@@ -42,5 +42,3 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Saídas de build dos pacotes do workspace
-packages/*/build/

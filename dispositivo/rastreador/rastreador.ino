@@ -1,48 +1,52 @@
 /**
- * BoviTrace – firmware do rastreador (LilyGO TTGO T-Call A7670E V1.0)
+ * BoviTrace – tracker firmware (LilyGO TTGO T-Call A7670E V1.0)
  *
- * Este arquivo é apenas a raiz de composição: cria os objetos, liga as
- * dependências e executa setup()/loop(). A lógica fica em src/:
+ * This file is only the composition root: it creates the objects, wires the
+ * dependencies and runs setup()/loop(). The code lives in src/:
  *
- *   src/config    parâmetros (tópicos, tempos, operadoras) e certificado raiz
- *   src/core      log, janela de prioridade, estado da rede, tipos
- *   src/ports     interfaces (enlace de rede, transporte MQTT, GNSS, saídas)
- *   src/hal       hardware: canal AT do modem, monitor do SIM, GPIO
- *   src/adapters  implementações: 4G, Wi-Fi, MQTT via modem, MQTT via Wi-Fi, GNSS
- *   src/app       casos de uso: conectividade/failover, rastreamento, comandos
+ *   src/core     shared code: platform, configuration, root certificate,
+ *                logging and utilities (priority window)
+ *   src/domain   business rules: entities, contracts (repositories) and
+ *                use cases (connectivity/failover, tracking, commands)
+ *   src/data     implementations: data sources (modem AT channel, SIM, GPIO)
+ *                and repositories (4G, Wi-Fi, MQTT over the modem, MQTT over
+ *                Wi-Fi, GNSS)
  *
- * Funcionalidades: failover 4G ⇄ Wi-Fi com supervisão contínua; MQTT(S) nativo
- * do modem no 4G e PubSubClient no Wi-Fi; publicação da posição a cada minuto;
- * comandos remotos com ACK e janela de prioridade; debounce de remoção e
- * reinserção do SIM, com retorno automático ao 4G.
+ * Dependency rule: domain depends only on core; data implements the domain
+ * contracts; this file is the only place that knows the concrete classes.
  *
- * Credenciais: copie secrets.example.h para secrets.h (não versionado).
+ * Features: 4G ⇄ Wi-Fi failover with continuous supervision; native modem
+ * MQTT(S) over 4G and PubSubClient over Wi-Fi; position published every
+ * minute; remote commands with ACK and a priority window; SIM removal and
+ * reinsertion debounce with automatic return to 4G.
+ *
+ * Credentials: copy secrets.example.h to secrets.h (not versioned).
  */
 
-#include "src/platform/board.h"
+#include "src/core/platform/board.h"
 
 #include <StreamDebugger.h>
 
-#include "src/adapters/a7670_gnss.h"
-#include "src/adapters/cellular_link.h"
-#include "src/adapters/modem_mqtt_transport.h"
-#include "src/adapters/wifi_link.h"
-#include "src/adapters/wifi_mqtt_transport.h"
-#include "src/app/command_processor.h"
-#include "src/app/connectivity_manager.h"
-#include "src/app/tracker_service.h"
-#include "src/config/app_config.h"
-#include "src/core/logger.h"
-#include "src/core/network_state.h"
-#include "src/core/priority_window.h"
-#include "src/hal/gpio_actuator.h"
-#include "src/hal/modem_at.h"
-#include "src/hal/sim_monitor.h"
+#include "src/core/config/app_config.h"
+#include "src/core/logging/logger.h"
+#include "src/core/utils/priority_window.h"
+#include "src/data/datasources/gpio_actuator.h"
+#include "src/data/datasources/modem_at.h"
+#include "src/data/datasources/sim_monitor.h"
+#include "src/data/repositories/a7670_gnss.h"
+#include "src/data/repositories/cellular_link.h"
+#include "src/data/repositories/modem_mqtt_transport.h"
+#include "src/data/repositories/wifi_link.h"
+#include "src/data/repositories/wifi_mqtt_transport.h"
+#include "src/domain/entities/network_state.h"
+#include "src/domain/usecases/command_processor.h"
+#include "src/domain/usecases/connectivity_manager.h"
+#include "src/domain/usecases/tracker_service.h"
 
-// Espelha no monitor serial todo o tráfego AT do TinyGSM (comente para desligar).
+// Mirrors all TinyGSM AT traffic on the serial monitor (comment out to disable).
 #define DUMP_AT_COMMANDS
 
-// ---------------------------------------------------------------- composição
+// ---------------------------------------------------------------- composition
 SerialLogger logger(Serial);
 PriorityWindow priority(cfg::kMqttPriorityHoldMs);
 NetworkState network;
@@ -68,12 +72,11 @@ CommandProcessor commands(outputs, network, priority, logger);
 TrackerService tracker(gnss, priority, logger);
 
 void wireDependencies() {
-  // Esperas longas no modem/Wi-Fi mantêm o MQTT do Wi-Fi e a janela de prioridade em dia.
-  auto keepAlive = []() {
+  // Long modem/Wi-Fi waits keep the Wi-Fi MQTT session and the priority window up to date.
+  modem.setIdleHook([]() {
     connectivity.serviceTransport();
     priority.refresh();
-  };
-  modem.setIdleHook(keepAlive);
+  });
   wifi.setIdleHook([]() { connectivity.serviceTransport(); });
 
   auto publish = [](const String& topic, const String& payload) { return connectivity.publish(topic, payload); };
@@ -91,25 +94,25 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
 
-  logger.step("BOOT DO SISTEMA");
-  logger.info("Início do sistema");
-  logger.info("Modelo da placa: " + String(PRODUCT_MODEL_NAME));
+  logger.step("SYSTEM BOOT");
+  logger.info("System start");
+  logger.info("Board model: " + String(PRODUCT_MODEL_NAME));
 
   wireDependencies();
 
   outputs.begin();
   modem.setupPins();
-  logger.ok("Pinos configurados");
+  logger.ok("Pins configured");
 
   if (!modem.powerOn()) {
-    logger.err("Encerrando setup por falha no modem");
+    logger.err("Stopping setup: modem failure");
     return;
   }
 
   if (!connectivity.bootConnect()) return;
 
   tracker.begin();
-  logger.ok("Setup concluído");
+  logger.ok("Setup done");
 }
 
 // ---------------------------------------------------------------- loop
@@ -124,7 +127,7 @@ void loop() {
   }
 
   if (priority.isActive()) {
-    logger.info("Janela de prioridade MQTT ativa. Demais processos aguardando.");
+    logger.info("MQTT priority window active. Other tasks waiting.");
     connectivity.serviceTransport();
     delay(5);
     return;

@@ -1,11 +1,10 @@
+import 'package:app/app/bovitrace_app.dart';
+import 'package:app/app/presentation/di/injection.dart';
 import 'package:flutter/widgets.dart';
 
-import 'app/app.dart';
-import 'app/dependencies.dart';
-
-/// Ponto de entrada: monta as dependências e inicia o shell do aplicativo.
+/// Entry point: builds the dependency graph and starts the app.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final dependencies = await AppDependencies.create();
-  runApp(BoviTraceApp(dependencies: dependencies));
+  await configureDependencies();
+  runApp(const BoviTraceApp());
 }

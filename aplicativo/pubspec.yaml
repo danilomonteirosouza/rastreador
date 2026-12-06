@@ -1,47 +1,45 @@
 name: app
-description: "BoviTrace – aplicativo de monitoramento de bovinos (shell que compõe os microfrontends)."
+description: "BoviTrace – cattle tracking app."
 publish_to: 'none'
-version: 3.0.0+3
+version: 3.1.0+4
 
 environment:
   sdk: ^3.11.0
 
-# Workspace Dart: cada microfrontend é um pacote independente em packages/.
-workspace:
-  - packages/core
-  - packages/ui
-  - packages/auth
-  - packages/map_kit
-  - packages/telemetry
-  - packages/monitoring
-  - packages/alerts
-  - packages/settings
-
 dependencies:
   flutter:
     sdk: flutter
+  animations: ^2.0.11
+  crypto: ^3.0.6
   cupertino_icons: ^1.0.8
+  equatable: ^2.0.7
+  flutter_animate: ^4.5.2
   flutter_bloc: ^9.1.1
-  bovitrace_core:
-  bovitrace_ui:
-  bovitrace_auth:
-  bovitrace_map_kit:
-  bovitrace_telemetry:
-  bovitrace_monitoring:
-  bovitrace_alerts:
-  bovitrace_settings:
+  flutter_map: ^7.0.2
+  get_it: ^9.3.0
+  go_router: ^18.1.5
+  latlong2: ^0.9.1
+  lottie: ^3.3.1
+  mqtt_client: ^10.2.0
+  path: ^1.9.0
+  shared_preferences: ^2.5.3
+  sqflite: ^2.4.2
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  bloc_test: ^10.0.0
   flutter_lints: ^4.0.0
   flutter_native_splash: ^2.4.6
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/lottie/
 
-# Splash nativa (exibida enquanto o Flutter inicia; depois vem a splash animada).
-# Para regenerar: dart run flutter_native_splash:create
+# Native splash (shown while Flutter starts; the animated splash follows).
+# Regenerate with: dart run flutter_native_splash:create
 flutter_native_splash:
   color: "#07111F"
   image: assets/branding/splash_logo.png
