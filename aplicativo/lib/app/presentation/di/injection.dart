@@ -9,17 +9,23 @@ import 'package:app/app/data/repositories/local_auth_repository.dart';
 import 'package:app/app/data/repositories/mqtt_telemetry_repository.dart';
 import 'package:app/app/data/repositories/prefs_settings_repository.dart';
 import 'package:app/app/data/services/pbkdf2_password_hasher.dart';
-import 'package:app/app/data/services/whatsapp_alert_channel.dart';
+import 'package:app/app/data/services/alerts/callmebot_alert_service.dart';
+import 'package:app/app/data/services/alerts/sms_alert_service.dart';
+import 'package:app/app/data/services/alerts/telegram_alert_service.dart';
+import 'package:app/app/data/services/alerts/whatsapp_cloud_alert_service.dart';
+import 'package:app/app/data/services/alerts/whatsapp_link_alert_service.dart';
 import 'package:app/app/domain/entities/app_settings.dart';
-import 'package:app/app/domain/repositories/alert_channel.dart';
 import 'package:app/app/domain/repositories/auth_repository.dart';
 import 'package:app/app/domain/repositories/password_hasher.dart';
 import 'package:app/app/domain/repositories/settings_repository.dart';
 import 'package:app/app/domain/repositories/telemetry_repository.dart';
+import 'package:app/app/domain/services/alert_service_registry.dart';
 import 'package:app/app/domain/services/geofence_monitor.dart';
 import 'package:app/app/domain/services/offline_watchdog.dart';
 import 'package:app/app/domain/services/position_parser.dart';
+import 'package:app/app/domain/usecases/alerts/discover_alert_chat.dart';
 import 'package:app/app/domain/usecases/alerts/notify_tracker_event.dart';
+import 'package:app/app/domain/usecases/alerts/send_test_alert.dart';
 import 'package:app/app/domain/usecases/auth/login_user.dart';
 import 'package:app/app/domain/usecases/auth/logout_user.dart';
 import 'package:app/app/domain/usecases/auth/register_user.dart';
@@ -73,6 +79,7 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     radiusMeters: AppConstants.defaultRadiusMeters,
     alertPhone: '',
     mapProviderId: OpenStreetMapProvider.providerId,
+    alertServiceId: WhatsAppLinkAlertService.serviceId,
   );
 
   // ---------------------------------------------------------------- core
@@ -91,7 +98,25 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     ..registerLazySingleton<PositionParser>(CompositePositionParser.standard)
     ..registerLazySingleton<TelemetryRepository>(
         () => MqttTelemetryRepository(parser: getIt(), logger: getIt(), clock: getIt()))
-    ..registerLazySingleton<AlertChannel>(() => const WhatsAppAlertChannel());
+    // Available alert services. To add one, implement AlertService in
+    // data/services/alerts/ and list it here.
+    ..registerLazySingleton(() => AlertServiceRegistry(
+          services: [
+            const WhatsAppLinkAlertService(),
+            CallMeBotAlertService(),
+            WhatsAppCloudAlertService(
+              config: const WhatsAppCloudConfig(
+                accessToken: kWhatsAppCloudToken,
+                phoneNumberId: kWhatsAppCloudPhoneNumberId,
+                templateName: kWhatsAppCloudTemplate,
+                languageCode: kWhatsAppCloudLanguage,
+              ),
+            ),
+            TelegramAlertService(botToken: kTelegramBotToken),
+            const SmsAlertService(),
+          ],
+          defaultId: WhatsAppLinkAlertService.serviceId,
+        ));
 
   // ---------------------------------------------------------------- domain
   getIt
@@ -111,7 +136,9 @@ Future<void> configureDependencies({List<PageModule> modules = appModules}) asyn
     ..registerFactory(() => RecenterGeofence(getIt()))
     ..registerFactory(() => SetGeofenceRadius(getIt()))
     ..registerFactory(() => ResetMonitoringAlerts(getIt(), getIt()))
-    ..registerFactory(() => NotifyTrackerEvent(channel: getIt(), logger: getIt()));
+    ..registerFactory(() => NotifyTrackerEvent(registry: getIt(), logger: getIt()))
+    ..registerFactory(() => SendTestAlert(registry: getIt(), logger: getIt()))
+    ..registerFactory(() => DiscoverAlertChat(getIt()));
 
   // ---------------------------------------------------------------- app-wide services
   final settings = SettingsStore(initial: defaults, loadSettings: getIt(), saveSettings: getIt());

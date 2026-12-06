@@ -1,12 +1,13 @@
 import 'dart:async';
 
 import 'package:app/app/core/errors/result.dart';
+import 'package:app/app/domain/entities/alert_recipient.dart';
 import 'package:app/app/domain/entities/tracker_event.dart';
 import 'package:app/app/domain/usecases/alerts/notify_tracker_event.dart';
 import 'package:app/app/presentation/services/settings_store.dart';
 import 'package:app/app/presentation/services/tracker_monitor.dart';
 
-/// Sends every tracker event through the alert channel (WhatsApp), for the whole app.
+/// Sends every tracker event through the selected alert service, for the whole app.
 /// Delivery problems are published on [failures] for screens to display.
 class AlertDispatcher {
   AlertDispatcher({
@@ -27,7 +28,12 @@ class AlertDispatcher {
   Stream<String> get failures => _failures.stream;
 
   Future<void> _dispatch(TrackerEvent event) async {
-    final result = await _notify(event, recipient: _settings.state.alertPhone);
+    final s = _settings.state;
+    final result = await _notify(
+      event,
+      serviceId: s.alertServiceId,
+      recipient: AlertRecipient(phone: s.alertPhone, apiKey: s.alertApiKey, chatId: s.alertChatId),
+    );
     if (result case Failure(:final message)) {
       if (!_failures.isClosed) _failures.add(message);
     }

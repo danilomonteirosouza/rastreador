@@ -10,6 +10,9 @@ class AppSettings extends Equatable {
     required this.radiusMeters,
     required this.alertPhone,
     required this.mapProviderId,
+    this.alertServiceId = '',
+    this.alertApiKey = '',
+    this.alertChatId = '',
   });
 
   final String brokerHost;
@@ -28,6 +31,15 @@ class AppSettings extends Equatable {
   /// Selected map service id.
   final String mapProviderId;
 
+  /// Selected alert service id (empty = default service).
+  final String alertServiceId;
+
+  /// Recipient's personal key for the alert service (e.g. CallMeBot).
+  final String alertApiKey;
+
+  /// Chat that receives the alerts (e.g. Telegram).
+  final String alertChatId;
+
   AppSettings copyWith({
     String? brokerHost,
     String? username,
@@ -36,6 +48,9 @@ class AppSettings extends Equatable {
     double? radiusMeters,
     String? alertPhone,
     String? mapProviderId,
+    String? alertServiceId,
+    String? alertApiKey,
+    String? alertChatId,
   }) =>
       AppSettings(
         brokerHost: brokerHost ?? this.brokerHost,
@@ -45,13 +60,17 @@ class AppSettings extends Equatable {
         radiusMeters: radiusMeters ?? this.radiusMeters,
         alertPhone: alertPhone ?? this.alertPhone,
         mapProviderId: mapProviderId ?? this.mapProviderId,
+        alertServiceId: alertServiceId ?? this.alertServiceId,
+        alertApiKey: alertApiKey ?? this.alertApiKey,
+        alertChatId: alertChatId ?? this.alertChatId,
       );
 
   @override
-  List<Object?> get props => [brokerHost, username, password, topic, radiusMeters, alertPhone, mapProviderId];
+  List<Object?> get props => [brokerHost, username, password, topic, radiusMeters, alertPhone, mapProviderId, alertServiceId, alertApiKey, alertChatId];
 
   /// Safe for logs (no password).
   @override
   String toString() => 'AppSettings(host: $brokerHost, user: $username, topic: $topic, '
-      'radius: $radiusMeters, phone: $alertPhone, map: $mapProviderId)';
+      'radius: $radiusMeters, phone: $alertPhone, map: $mapProviderId, alerts: $alertServiceId, '
+      'chat: $alertChatId, alertKey: ${alertApiKey.isEmpty ? '-' : '***'})';
 }

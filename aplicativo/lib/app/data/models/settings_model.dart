@@ -9,6 +9,9 @@ class SettingsModel {
     this.radiusMeters,
     this.alertPhone,
     this.mapProviderId,
+    this.alertServiceId,
+    this.alertApiKey,
+    this.alertChatId,
   });
 
   factory SettingsModel.fromEntity(AppSettings s) => SettingsModel(
@@ -18,6 +21,9 @@ class SettingsModel {
         radiusMeters: s.radiusMeters,
         alertPhone: s.alertPhone,
         mapProviderId: s.mapProviderId,
+        alertServiceId: s.alertServiceId,
+        alertApiKey: s.alertApiKey,
+        alertChatId: s.alertChatId,
       );
 
   final String? brokerHost;
@@ -26,6 +32,9 @@ class SettingsModel {
   final double? radiusMeters;
   final String? alertPhone;
   final String? mapProviderId;
+  final String? alertServiceId;
+  final String? alertApiKey;
+  final String? alertChatId;
 
   /// Stored values over [defaults]; the password always comes from [password].
   AppSettings toEntity({required AppSettings defaults, required String password}) => AppSettings(
@@ -36,5 +45,8 @@ class SettingsModel {
         radiusMeters: radiusMeters ?? defaults.radiusMeters,
         alertPhone: alertPhone ?? defaults.alertPhone,
         mapProviderId: mapProviderId ?? defaults.mapProviderId,
+        alertServiceId: alertServiceId ?? defaults.alertServiceId,
+        alertApiKey: alertApiKey ?? defaults.alertApiKey,
+        alertChatId: alertChatId ?? defaults.alertChatId,
       );
 }

@@ -15,6 +15,9 @@ class SettingsLocalDataSource {
         radiusMeters: await _prefs.getDouble(StorageKeys.radiusMeters),
         alertPhone: await _prefs.getString(StorageKeys.alertPhone),
         mapProviderId: await _prefs.getString(StorageKeys.mapProvider),
+        alertServiceId: await _prefs.getString(StorageKeys.alertService),
+        alertApiKey: await _prefs.getString(StorageKeys.alertApiKey),
+        alertChatId: await _prefs.getString(StorageKeys.alertChatId),
       );
 
   Future<void> write(SettingsModel m) async {
@@ -24,5 +27,8 @@ class SettingsLocalDataSource {
     if (m.radiusMeters != null) await _prefs.setDouble(StorageKeys.radiusMeters, m.radiusMeters!);
     if (m.alertPhone != null) await _prefs.setString(StorageKeys.alertPhone, m.alertPhone!);
     if (m.mapProviderId != null) await _prefs.setString(StorageKeys.mapProvider, m.mapProviderId!);
+    if (m.alertServiceId != null) await _prefs.setString(StorageKeys.alertService, m.alertServiceId!);
+    if (m.alertApiKey != null) await _prefs.setString(StorageKeys.alertApiKey, m.alertApiKey!);
+    if (m.alertChatId != null) await _prefs.setString(StorageKeys.alertChatId, m.alertChatId!);
   }
 }

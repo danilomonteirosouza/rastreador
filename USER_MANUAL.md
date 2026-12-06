@@ -28,7 +28,7 @@ For internals (architecture, protocol, timings), see the [technical README](READ
 
 ## 1. What BoviTrace does
 
-On a phone, BoviTrace shows **where the animal is** and **warns** (on screen and through WhatsApp) when:
+On a phone, BoviTrace shows **where the animal is** and **warns** – on screen and through the service you choose (WhatsApp, Telegram or SMS) – when:
 
 - the animal **leaves the allowed area** (virtual fence with a radius in meters);
 - the device **stops transmitting** for more than 60 seconds (turned off, no signal, damaged or tampered with).
@@ -36,7 +36,7 @@ On a phone, BoviTrace shows **where the animal is** and **warns** (on screen and
 How it works:
 
 ```
-[Device with GPS and 4G] --internet--> [MQTT server in the cloud] --internet--> [Phone app] --> [WhatsApp]
+[Device with GPS and 4G] --internet--> [MQTT server in the cloud] --internet--> [Phone app] --> [WhatsApp / Telegram / SMS]
 ```
 
 The device sends its position about **once a minute**. It uses the **4G** network of Vivo, TIM or Claro and, when 4G is not available, a preconfigured **Wi-Fi** network.
@@ -170,7 +170,7 @@ Open `dispositivo/rastreador/utilities.h` and leave **only one** board uncomment
    - **first time:** tap **Criar conta** (create account), fill in name, e-mail and password (8+ characters with letters and digits) and confirm. An animation confirms the account;
    - **next times:** the account is remembered and the app opens straight on the map. If you signed out, enter your e-mail and password on **Entrar** (sign in).
 3. Tap the **settings** button (top right) and, under **Conexão** (connection), check the **broker address**, **user**, **password** and **topic** (`rastreador`).
-4. Under **Cerca virtual** (virtual fence), set the **radius** with the slider (50 m to 5 km). Under **Alertas** (alerts), enter the **phone** that receives the alerts, digits only (e.g. `5581999999999`). Under **Mapa** (map), choose the service (default: OpenStreetMap). These values are saved immediately.
+4. Under **Cerca virtual** (virtual fence), set the **radius** with the slider (50 m to 5 km). Under **Alertas** (alerts), choose **how to be warned** and fill in the fields that appear (section 7.5), then tap **ENVIAR TESTE** (send test). Under **Mapa** (map), choose the service (default: OpenStreetMap). These values are saved immediately.
 5. Tap **CONECTAR** (connect). The button shows a spinner and stays blocked until it finishes; the state turns **ONLINE** (pulsing green dot). While connected, only **DESCONECTAR** (disconnect) is available: to change the broker data, disconnect first.
 
 > You can also connect from the **Conectar** button on the "Sem conexão" (not connected) card on the home screen.
@@ -195,21 +195,50 @@ Open `dispositivo/rastreador/utilities.h` and leave **only one** board uncomment
 
 ### 7.4 Alerts
 
-- **Leaving the area:** an animated warning ("Saiu da área!") appears at the top with a vibration, and WhatsApp opens with the message "ALERTA: ... saiu da área de atuação", including the position and distance. Tap **Send**.
-- **No data for 60 s:** the warning "Sem sinal do rastreador" appears and WhatsApp opens with "ALERTA: ... está desconectado" and the last known position.
+- **Leaving the area:** an animated warning ("Saiu da área!") appears at the top with a vibration, and the message "ALERTA: ... saiu da área de atuação", with the position and distance, goes out through the chosen service.
+- **No data for 60 s:** the warning "Sem sinal do rastreador" appears and "ALERTA: ... está desconectado", with the last known position, goes out.
 - When the animal comes back, the app shows "De volta à área" (back inside).
 - Each alert is sent **once**. The area alert re-arms when the animal comes back; the disconnection alert, when a new position arrives.
+- If an alert cannot be sent (no phone, no permission, no credit…), a message at the bottom of the screen explains why.
 
 > **Important:** alerts are only produced while the **app is open** and connected. Keep the app on screen during monitoring.
 
-### 7.5 Turning off
+### 7.5 Choosing how to be warned
+
+In **Configurações → Alertas**, tap a service. The fields it needs appear below; tap **ENVIAR TESTE** to check it.
+
+| Service | What happens on an alert | Cost | What to fill in |
+|---|---|---|---|
+| **WhatsApp (abrir conversa)** – default | WhatsApp opens with the message ready; **you tap Send** | free | phone with country and area codes |
+| **CallMeBot (WhatsApp automático)** | the message arrives on WhatsApp **by itself** | free (unofficial service, for personal use) | phone + key (apikey) |
+| **WhatsApp Cloud API (Meta)** | the message arrives on WhatsApp by itself, sent by an official business number | paid per message (about BRL 0.035 in Brazil, December 2026) | phone; the technician sets up the Meta account in `secrets.dart` |
+| **Telegram (bot)** | the message arrives on Telegram by itself | free | chat id (tap **Detectar**) |
+| **SMS (chip do celular)** | the phone sends an SMS **by itself** through its own SIM | per your phone plan (many plans include unlimited SMS) | phone with country and area codes |
+
+Greyed-out services still need credentials in `secrets.dart` (ask whoever builds the app).
+
+**CallMeBot – first-time activation (each recipient):**
+1. Follow the WhatsApp instructions at **callmebot.com**: save the CallMeBot number in your contacts and send it the activation message shown there.
+2. You receive a message with your **apikey**. Paste it in **Chave (apikey)** and enter your phone.
+3. Tap **ENVIAR TESTE**.
+
+**Telegram – first-time setup:**
+1. Whoever builds the app creates a bot with **@BotFather** on Telegram and puts its token in `secrets.dart` (`kTelegramBotToken`).
+2. Each recipient opens the bot on Telegram and sends **/start**.
+3. In the app, tap **Detectar**: the chat id is filled in automatically. Then tap **ENVIAR TESTE**.
+
+**SMS – first time:** when you tap **ENVIAR TESTE** (or on the first alert), Android asks for permission to send SMS: tap **Allow**. If you deny it, the SMS app opens with the message ready for you to send; you can allow it later in Android Settings → Apps → BoviTrace → Permissions.
+
+**WhatsApp Cloud API (Meta):** requires a Meta Business account, a phone number dedicated to sending and an approved message template with one variable. This is a technician's task; see the README, section 6.9.
+
+### 7.6 Turning off
 
 1. In the app, Settings → **DESCONECTAR**. To switch users, use **Sair da conta** (sign out) in the **Conta** (account) section.
 2. Turn the device off (or remove the battery) and store it in a dry place.
 
-### 7.6 Notes
+### 7.7 Notes
 
-- Settings (address, user, topic, radius, phone and map) are **saved on the phone**. The **broker password is not saved**: it comes from the `secrets.dart` used to build the app.
+- Settings (address, user, topic, radius, alert service and its fields, and map) are **saved on the phone**. The **broker password is not saved**: it comes from the `secrets.dart` used to build the app.
 - The **app account** (sign-in) exists only on this phone and has no password recovery. Keep your password.
 
 ---
@@ -262,8 +291,8 @@ To build new units or take the project to another school:
 |---|---|
 | Beginner | flash the firmware, read the serial monitor and follow the connection steps |
 | Intermediate | publish test positions with the HiveMQ Web Client and watch the app and the alerts |
-| Advanced | one topic per animal; add a new map service (`MapProvider`) or alert channel (`AlertChannel`); add battery reading |
-| Project | SMS alerts, tamper sensor, route history, 3D enclosure, a new app screen as an independent `PageModule` |
+| Advanced | one topic per animal; add a new map service (`MapProvider`) or alert service (`AlertService`); add battery reading |
+| Project | alert server running 24 h, SMS from the device, tamper sensor, route history, 3D enclosure, a new app screen as an independent `PageModule` |
 
 ---
 
@@ -281,6 +310,11 @@ To build new units or take the project to another school:
 | The **CONECTAR** button does not respond | the app is already connecting or connected; to change the broker, tap **DESCONECTAR** first |
 | Positions do not reach the app | the app topic must match the device topic (`rastreador`) |
 | WhatsApp does not open on an alert | enter the phone with country and area codes, digits only |
+| "Sem permissão de SMS" | allow SMS in Android Settings → Apps → BoviTrace → Permissions |
+| "O SMS não foi enviado" | check the phone's SIM, signal and credit |
+| "Chave do CallMeBot inválida" | activate CallMeBot again (section 7.5) and paste the new key |
+| Telegram: "Nenhuma mensagem encontrada" | open the bot on Telegram, send /start and tap **Detectar** again |
+| A service is greyed out | its credentials are missing in `secrets.dart` |
 | The chosen map does not show | the service needs a key; without it the app uses OpenStreetMap |
 | "Disconnected" alert for no apparent reason | the GPS took long to get a fix in that cycle; check whether the position comes back in the next cycle |
 | Forgot the account password | clear the app data in the Android settings and create a new account |
@@ -302,6 +336,12 @@ About once a minute; it may take longer when the GPS needs time to get a fix.
 
 **Does my app account work on another phone?**
 No. Accounts are stored only on the phone where they were created.
+
+**Do the alerts cost anything?**
+WhatsApp (open chat), CallMeBot and Telegram are free. SMS costs what your phone plan charges (often included). The official WhatsApp Cloud API (Meta) is paid per message.
+
+**Do I receive alerts with the app closed?**
+Not yet. Keep the app open during monitoring; a server that monitors 24 h is planned.
 
 **Can I use another map, including a paid one?**
 Yes. The app accepts other map services; a technician only needs to add the service (with its key) as described in the README, section 6.10.

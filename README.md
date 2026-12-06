@@ -34,9 +34,9 @@ BoviTrace has three tiers:
 |---|---|---|
 | **Device** | ESP32 + SIMCom A7670E modem (LTE Cat-1) with built-in GNSS – LilyGO TTGO T-Call A7670E board | Reads the position from satellites and publishes it over 4G or, when 4G is unavailable, over Wi-Fi |
 | **Communication** | **HiveMQ Cloud** MQTT broker (TLS, port 8883, user/password) | Receives positions from the device and delivers them to the app; carries commands and acknowledgments |
-| **Application** | **Flutter** app (Android and iOS) | Local sign-in, map with the animal, virtual fence (geofence) and alerts (animated in-app banner and WhatsApp) |
+| **Application** | **Flutter** app (Android and iOS) | Local sign-in, map with the animal, virtual fence (geofence) and alerts (animated in-app banner plus a selectable service: WhatsApp, CallMeBot, WhatsApp Cloud API, Telegram or SMS) |
 
-Flow in short: the device reads the GNSS in ~1-minute cycles → publishes `latitude: X, longitude: Y` to the `rastreador` topic → the app, subscribed to the same topic, updates the map, measures the distance to the geofence center and, when the animal leaves the area or the device stays silent for 60 s, shows an in-app alert and opens WhatsApp with the alert message ready to send.
+Flow in short: the device reads the GNSS in ~1-minute cycles → publishes `latitude: X, longitude: Y` to the `rastreador` topic → the app, subscribed to the same topic, updates the map, measures the distance to the geofence center and, when the animal leaves the area or the device stays silent for 60 s, shows an in-app alert and sends the alert through the service chosen in the settings.
 
 > Topic names, command names and the user-facing app texts are in Portuguese because the system is used in Brazil. All code, comments, logs and documentation are in English.
 
@@ -63,10 +63,10 @@ flowchart LR
     end
 
     subgraph PHONE["Farmer's phone"]
-        APP["Flutter app v3.1<br/>(Clean Architecture)"]
+        APP["Flutter app v3.2<br/>(Clean Architecture)"]
         MAP["Map service (MapProvider)<br/>default: OpenStreetMap"]
         DB["SQLite<br/>(accounts and session)"]
-        WA["WhatsApp<br/>(wa.me link)"]
+        WA["Alert service (AlertService)<br/>WhatsApp · CallMeBot · Meta<br/>Telegram · SMS"]
         APP --> MAP
         APP --> DB
         APP --> WA
@@ -86,7 +86,7 @@ sequenceDiagram
     participant F as Firmware (ESP32)
     participant B as HiveMQ Cloud
     participant A as App
-    participant W as WhatsApp
+    participant W as Alert service
 
     F->>G: AT+CGNSSPWR=0 / AT+CGNSSMODE=1 / AT+CGNSSPWR=1
     Note over F: waits 30 s (first-fix window)
@@ -99,9 +99,9 @@ sequenceDiagram
     A->>A: updates the map, measures the distance to the geofence center
     alt distance > configured radius
         A->>A: animated "Saiu da área!" banner
-        A->>W: opens wa.me/<phone>?text=ALERTA: ... saiu da área de atuação
+        A->>W: sends "ALERTA: ... saiu da área de atuação"<br/>through the selected service
     end
-    Note over A: no position for 60 s:<br/>"Sem sinal" banner + WhatsApp alert
+    Note over A: no position for 60 s:<br/>"Sem sinal" banner + alert through the selected service
 ```
 
 ### 2.3 Device connectivity decision
@@ -489,7 +489,8 @@ All constants live in `src/core/config/app_config.h` (namespace `cfg`).
 | `lottie` | vector animations (4 original project animations) |
 | `flutter_animate` / `animations` | motion design: staggered entrances, micro-interactions, Material Motion transitions |
 | `flutter_native_splash` | native splash (Android 12+ and earlier, iOS) |
-| `url_launcher` | opens the WhatsApp link |
+| `http` | calls the alert service APIs (CallMeBot, Telegram, WhatsApp Cloud API) |
+| `url_launcher` | opens WhatsApp and SMS links |
 | `bloc_test`, `flutter_test` | tests |
 
 Identification: Android `applicationId`/`namespace` `com.example.app`; display name **BoviTrace** (Android and iOS); `INTERNET` permission.
@@ -525,14 +526,14 @@ flowchart LR
 | `core/logging` · `core/time` | `Logger` (`ConsoleLogger`, `SilentLogger`) · `Clock` |
 | `core/utils` | `GeoMath` (haversine), `TextValidators` (name, e-mail, password, strength) |
 | `core/modules` | `PageModule` – the screen contract |
-| `domain/entities` | `GeoPoint`, `User`, `AppSettings`, `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `Geofence`, `TrackerEvent` |
-| `domain/repositories` | contracts: `AuthRepository`, `TelemetryRepository`, `SettingsRepository`, `AlertChannel`, `PasswordHasher` |
-| `domain/services` | `GeofenceMonitor`, `OfflineWatchdog`, `PositionParser` strategies |
-| `domain/usecases` | `auth/` (login, register, logout, restore session) · `telemetry/` (connect, disconnect, watch) · `monitoring/` (evaluate position, check silence, recenter, set radius, reset alerts) · `alerts/` (notify tracker event, message formatter) · `settings/` (load, save) |
-| `data/datasources` | `local/` (SQLite users/session, shared_preferences) · `remote/` (MQTT client factory) |
+| `domain/entities` | `GeoPoint`, `User`, `AppSettings`, `BrokerConfig`, `ConnectionStatus`, `TelemetryMessage`, `Geofence`, `TrackerEvent`, `AlertRecipient` |
+| `domain/repositories` | contracts: `AuthRepository`, `TelemetryRepository`, `SettingsRepository`, `AlertService` (+ `AlertRecipientDiscovery`), `PasswordHasher` |
+| `domain/services` | `GeofenceMonitor`, `OfflineWatchdog`, `PositionParser` strategies, `AlertServiceRegistry` |
+| `domain/usecases` | `auth/` (login, register, logout, restore session) · `telemetry/` (connect, disconnect, watch) · `monitoring/` (evaluate position, check silence, recenter, set radius, reset alerts) · `alerts/` (notify tracker event, send test alert, discover alert chat, message formatter) · `settings/` (load, save) |
+| `data/datasources` | `local/` (SQLite users/session, shared_preferences) · `remote/` (MQTT client factory) · `device/` (SMS through the phone's SIM) |
 | `data/models` | `UserModel`, `SettingsModel` |
 | `data/repositories` | `LocalAuthRepository`, `MqttTelemetryRepository`, `PrefsSettingsRepository` |
-| `data/services` | `Pbkdf2PasswordHasher`, `WhatsAppAlertChannel` |
+| `data/services` | `Pbkdf2PasswordHasher`; `alerts/` – the five `AlertService` implementations (6.9) |
 | `presentation/di` | `injection.dart` – the **global** injection |
 | `presentation/navigation` | `Routes`, `AppRouter` (GoRouter), `AppNavigator` (safe navigation) |
 | `presentation/services` | app-wide services: `AuthSession`, `SettingsStore`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher` |
@@ -602,7 +603,7 @@ flowchart LR
 
 | Registered in | What |
 |---|---|
-| Global (`presentation/di/injection.dart`) | `Logger`, `Clock`; data sources and repositories; `GeofenceMonitor`, `OfflineWatchdog`; every use case; app-wide services (`SettingsStore`, `AuthSession`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher`), `MapProviderRegistry`, `AppNavigator`, `AppRouter` |
+| Global (`presentation/di/injection.dart`) | `Logger`, `Clock`; data sources and repositories; `GeofenceMonitor`, `OfflineWatchdog`; every use case; app-wide services (`SettingsStore`, `AuthSession`, `TelemetrySession`, `TrackerMonitor`, `AlertDispatcher`), `AlertServiceRegistry`, `MapProviderRegistry`, `AppNavigator`, `AppRouter` |
 | Per screen (`<screen>_injection.dart`) | the screen controller (`registerFactory`), created when the route is opened and closed with it |
 
 ### 6.6 MQTT connection
@@ -636,12 +637,43 @@ flowchart LR
 - `OfflineWatchdog` is evaluated every **5 s** while connected.
 - After **60 s** without a valid position it raises **one** `TrackerOffline` (with the last known location); a new position or connection re-arms it.
 
-### 6.9 Alerts (in-app and WhatsApp)
+### 6.9 Alerts (in-app and selectable service)
 
 - `TrackerMonitor` publishes the events; the home screen shows an **animated banner** (Lottie, haptics, shake) that disappears after 8 s or when swiped up.
-- `AlertDispatcher` (app-wide) sends every event through `NotifyTrackerEvent` → `AlertChannel` (`WhatsAppAlertChannel`), which opens `https://wa.me/<number>?text=<message>`; the user confirms the send in WhatsApp.
-- The number keeps digits only and must include the **country and area codes** (e.g. `5581999999999`). Without a number the app shows "Defina o telefone de notificação para enviar alertas".
-- Another channel (SMS, e-mail, push) only needs a new `AlertChannel` implementation registered in the injection.
+- `AlertDispatcher` (app-wide) sends every alert event (`LeftGeofence`, `TrackerOffline`) through `NotifyTrackerEvent`, which picks the service chosen in **Configurações → Alertas** from `AlertServiceRegistry`, checks the fields that service requires and calls `AlertService.send`.
+- Each alert goes out **once** per event (re-armed as described in 6.7 and 6.8). Delivery problems show up as a snackbar.
+- **Enviar teste** (settings) sends a test message through the selected service.
+
+**The `AlertService` contract** (`domain/repositories/alert_service.dart`):
+
+```dart
+abstract interface class AlertService {
+  String get id;                        // saved in the settings
+  String get displayName;               // shown in the settings (Portuguese)
+  String get description;
+  String get setupHint;
+  Set<AlertField> get requiredFields;   // phone, apiKey and/or chatId
+  bool get isAutomatic;                 // sent without user action?
+  bool get isAvailable;                 // false when secrets.dart lacks credentials
+  Future<Result<void>> send({required AlertRecipient recipient, required String message});
+}
+```
+
+Services that can find the recipient by themselves also implement `AlertRecipientDiscovery` (Telegram's **Detectar** button).
+
+**Available services** (`data/services/alerts/`):
+
+| Service (`id`) | How it sends | Recipient fields | Cost | Setup |
+|---|---|---|---|---|
+| WhatsApp – open chat (`whatsapp_link`, default) | opens `https://wa.me/<number>?text=<message>`; the user taps Send | phone | free | none |
+| CallMeBot (`callmebot`) | automatic: `GET https://api.callmebot.com/whatsapp.php?phone=+<number>&text=…&apikey=…` | phone + personal key | free (personal use, not official) | each recipient activates CallMeBot once and pastes the key |
+| WhatsApp Cloud API – Meta (`whatsapp_cloud`) | automatic: `POST https://graph.facebook.com/v23.0/<phone-number-id>/messages` with an approved template; the alert text goes in the body variable `{{1}}` (line breaks become ` · `) | phone | paid per message | Meta Business account, dedicated number, approved template; credentials in `secrets.dart` |
+| Telegram bot (`telegram`) | automatic: `POST https://api.telegram.org/bot<token>/sendMessage` | chat id (**Detectar** reads it from `getUpdates`) | free | bot created with @BotFather; token in `secrets.dart` |
+| SMS – phone SIM (`sms`) | automatic on Android through `SmsManager` (`MainActivity.kt`, channel `bovitrace/sms`), waiting for the "sent" report of every part; without the `SEND_SMS` permission, or on iPhone, opens the SMS app with the message ready | phone | per the phone's plan | the permission is requested once |
+
+Phone numbers keep digits only and must include the **country and area codes** (e.g. `5581999999999`); services that need it get the `+` prefix (`PhoneNumber.international`). Without the required field the app shows, e.g., "Defina o telefone de notificação para enviar alertas".
+
+**Adding a service** (e-mail, push, another SMS gateway…): implement `AlertService` in `data/services/alerts/` and add it to the `AlertServiceRegistry` list in `presentation/di/injection.dart`. It shows up in the settings automatically.
 
 Messages (user-facing, Portuguese):
 
@@ -714,9 +746,9 @@ Original **Lottie** animations (`assets/lottie/`, generated by code, no third-pa
 | Login | animated "aurora" background, Lottie pin, glass card with e-mail and password; the card shakes on error |
 | Register | name, e-mail, password with an **animated strength meter**, confirmation; per-field validation; success Lottie at the end |
 | Home | **full-screen** map; glass top bar with avatar (initials), greeting and **ONLINE/CONECTANDO/OFFLINE** pill; floating **set center** and **re-center** buttons; **draggable sheet** with "updated … ago", latitude/longitude, geofence card (inside/outside, distance, radius) and the latest raw message; "Sem conexão" card with the radar Lottie |
-| Settings | glass sections: **Conexão** (state, fields, connect/disconnect), **Cerca virtual** (radius slider), **Alertas** (phone), **Mapa** (service) and **Conta** (user and sign-out) |
+| Settings | glass sections: **Conexão** (state, fields, connect/disconnect), **Cerca virtual** (radius slider), **Alertas** (service list, the fields that service needs and **Enviar teste**), **Mapa** (service) and **Conta** (user and sign-out) |
 
-Radius, phone and map service are **saved immediately**; broker data is saved when connecting. The broker password is never saved (section 7).
+Radius, alert service and its fields, and map service are **saved immediately**; broker data is saved when connecting. The broker password is never saved (section 7).
 
 ### 6.13 Local accounts (SQLite)
 
@@ -734,13 +766,13 @@ cd aplicativo
 cp lib/secrets.example.dart lib/secrets.dart   # and fill it in (section 7)
 flutter pub get
 flutter analyze                                # static analysis (no issues)
-flutter test                                   # 59 tests (unit + architecture)
+flutter test                                   # 80 tests (unit + architecture)
 dart run tool/check_page_removal.dart          # proves every screen can be removed
 flutter run                                    # phone connected over USB
 flutter build apk --release                    # Android APK
 ```
 
-Tests (`test/`, same tree as `lib/app`): position parsers, geofence and offline rules, alert messages and WhatsApp link, PBKDF2 (reference vectors), local authentication (register, login, session, logout), `TelemetrySession` (repeated taps, connected guard, messages), `TrackerMonitor`, screen controllers, Lottie assets, map registry, plus `architecture/layer_dependencies_test.dart` and `architecture/page_isolation_test.dart`.
+Tests (`test/`, same tree as `lib/app`): position parsers, geofence and offline rules, alert messages, alert service registry and every alert service (HTTP calls simulated with `MockClient`, SMS gateway faked), PBKDF2 (reference vectors), local authentication (register, login, session, logout), `TelemetrySession` (repeated taps, connected guard, messages), `TrackerMonitor`, screen controllers, Lottie assets, map registry, plus `architecture/layer_dependencies_test.dart` and `architecture/page_isolation_test.dart`.
 
 > Behind HTTPS inspection (corporate certificate), Gradle may fail with `PKIX path building failed`. Build with the Windows certificate store: `JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStoreType=Windows-ROOT`.
 
@@ -755,7 +787,7 @@ Credentials are **not in the repository**. Each part has a versioned template an
 | Part | Template (versioned) | Local file (not versioned) | Content |
 |---|---|---|---|
 | Device | `dispositivo/rastreador/secrets.example.h` | `dispositivo/rastreador/secrets.h` | `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_SERVER`, `MQTT_USER`, `MQTT_PASSWORD` |
-| App | `aplicativo/lib/secrets.example.dart` | `aplicativo/lib/secrets.dart` | `kMqttHost`, `kMqttUser`, `kMqttPassword` (initial values of the settings) |
+| App | `aplicativo/lib/secrets.example.dart` | `aplicativo/lib/secrets.dart` | `kMqttHost`, `kMqttUser`, `kMqttPassword` (initial values of the settings); optional alert services: `kTelegramBotToken`, `kWhatsAppCloudToken`, `kWhatsAppCloudPhoneNumberId`, `kWhatsAppCloudTemplate`, `kWhatsAppCloudLanguage` (empty = service disabled) |
 
 ```cpp
 // secrets.h
@@ -766,7 +798,7 @@ Credentials are **not in the repository**. Each part has a versioned template an
 #define MQTT_PASSWORD  "<password>"
 ```
 
-In the app, broker host, user and password start from `secrets.dart` and the topic starts as `rastreador`. Host, user, topic, radius, phone and map service changed on screen are **saved on the device** (`shared_preferences`). The **broker password is never written**: it always comes from `secrets.dart` and, if changed on screen, lasts only while the app runs.
+In the app, broker host, user and password start from `secrets.dart` and the topic starts as `rastreador`. Host, user, topic, radius, alert service, phone, alert key (CallMeBot), chat id (Telegram) and map service changed on screen are **saved on the device** (`shared_preferences`). The **broker password is never written**: it always comes from `secrets.dart` and, if changed on screen, lasts only while the app runs.
 
 App **user accounts** (sign-in) are local to each phone, stored in SQLite with PBKDF2-protected passwords (section 6.13); they are unrelated to the MQTT broker user.
 
@@ -786,10 +818,10 @@ App **user accounts** (sign-in) are local to each phone, stored in SQLite with P
 1. Power the device where it can see the sky (the first fix may take a few minutes).
 2. On the serial monitor (optional), check `4G connection up on <carrier>` (or `Wi-Fi connected`), `MQTT(S) connected to HiveMQ Cloud` (or `Wi-Fi MQTT connected`) and later `GPS has valid coordinates`.
 3. Open the app; the first time, tap **Criar conta** (afterwards the session is remembered).
-4. In **Configurações**, check the broker and topic, set the **radius** and the **phone** with country code.
+4. In **Configurações**, check the broker and topic, set the **radius**, choose the **alert service**, fill in its fields (e.g. phone with country code) and tap **Enviar teste**.
 5. Tap **CONECTAR**: the button shows a spinner and the state turns **ONLINE**.
 6. The first position becomes the geofence center; use the flag button to move it.
-7. Keep the app open: when the animal leaves the area or there is no data for 60 s, the banner appears and WhatsApp opens with the alert ready.
+7. Keep the app open: when the animal leaves the area or there is no data for 60 s, the banner appears and the alert goes out through the chosen service.
 
 ### 8.3 Quick test without the device
 
@@ -819,6 +851,11 @@ The point shows up on the map. Publishing a coordinate farther than the radius t
 | **CONECTAR** button blocked | already connecting or connected | wait; to change the broker, tap **DESCONECTAR** first |
 | App receives no positions | topic differs from the device topic | use `rastreador` |
 | WhatsApp does not open | empty phone or missing country code | enter the full number, e.g. `5581999999999` |
+| "Sem permissão de SMS" | the SMS permission was denied | allow it in Android Settings → Apps → BoviTrace → Permissions → SMS; meanwhile the SMS app opens with the message |
+| "O SMS não foi enviado" | no SIM, no signal or no credit | check the phone's SIM and plan |
+| "Chave do CallMeBot inválida" | wrong or missing activation | activate CallMeBot again and paste the new key |
+| Telegram: "chat not found" / "Nenhuma mensagem encontrada" | the recipient never wrote to the bot | send /start to the bot and tap **Detectar** |
+| Telegram or WhatsApp Cloud API greyed out | credentials missing in `secrets.dart` | fill them in and rebuild the app |
 | Map falls back to OpenStreetMap | chosen service has no key | set the key in `secrets.dart` and in the provider (6.10) |
 | Forgot the app account password | accounts are local, no recovery | clear the app data (Android Settings → Apps → BoviTrace → Storage) and create a new account |
 
@@ -828,8 +865,11 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 
 ## 10. Known limitations
 
-- **Alerts need the app open:** there is no background service or push notification; WhatsApp opens with the message ready and the user confirms the send.
-- **No SMS alert** and **no dedicated tamper sensor**: tampering is inferred from the lack of data (60 s).
+- **Alerts need the app open:** monitoring runs in the app; there is no server or background service yet. The `AlertService` contract is ready to be reused by a server that monitors 24 h.
+- **WhatsApp Cloud API token inside the app:** acceptable for the prototype; for production, move that service to a server and keep the token there.
+- **CallMeBot** is free but not official and does not guarantee delivery; use it for tests and classes.
+- **SMS from the phone only:** the device itself does not send SMS yet.
+- **No dedicated tamper sensor:** tampering is inferred from the lack of data (60 s).
 - **One tracker at a time:** the app follows one topic; there is no route history.
 - **Offline threshold vs. device cadence:** the app's 60 s threshold is close to the publishing interval (~60 s + fix time), which may cause false offline alerts when the fix is slow.
 - **Power:** the firmware does not read the battery nor uses power-saving modes; GNSS is powered up every cycle.
@@ -845,7 +885,7 @@ Useful AT commands for manual diagnostics are in `dispositivo/rastreador/readme.
 ## 11. Next steps
 
 1. **Second stage:** adapt the device into an ear tag and fit it to the animal with specialized technical staff.
-2. SMS alerts and a dedicated tamper sensor.
+2. Server that monitors 24 h and sends the alerts with the same `AlertService` contract; SMS straight from the device; a dedicated tamper sensor.
 3. Battery reading (`BOARD_BAT_ADC_PIN` on the T-A7670) and power saving, for autonomy tests.
 4. 3D-printed enclosure and replication on the T-A7670SA boards.
 5. App with several animals, route history and background notifications.
@@ -866,6 +906,7 @@ This README and the [User Manual](USER_MANUAL.md) describe the code **exactly as
 | v2 | 12/2026 | layered firmware (`src/`); app split into packages with `flutter_bloc`; provider-agnostic map (`MapProvider`, OpenStreetMap default with attribution); settings stored on the device; broker password masked in the modem log; Android build updated (Gradle 9.3.1, AGP 9.1.0, Kotlin 2.4.0) |
 | v3 | 12/2026 | app redesign with an in-house design system and motion design (original Lottie, Material Motion, micro-interactions); native and animated splash; local sign-in/register in SQLite with PBKDF2; full-screen map, draggable sheet, animated marker and alert banner; full-page settings; connection spinner, connected guard and unique client ID |
 | v3.1 | 12/2026 | app reorganized into `lib/app/{core,domain,data,presentation}` with one isolated module per screen (`PageModule`), `get_it` injection and `go_router` navigation; architecture and screen-removal checks; firmware reorganized into `src/{core,domain,data}` with use cases depending only on contracts (new `ISimMonitor`); all code, logs (including ACK details) and documentation in American English; 59 tests |
+| v3.2 | 12/2026 | selectable alert service through the `AlertService` contract and `AlertServiceRegistry`: WhatsApp (open chat), CallMeBot, WhatsApp Cloud API (Meta), Telegram bot and SMS through the phone's SIM (native Android channel); **Enviar teste** and Telegram chat detection in the settings; 80 tests |
 
 ---
 

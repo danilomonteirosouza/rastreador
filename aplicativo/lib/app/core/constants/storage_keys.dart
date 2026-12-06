@@ -10,4 +10,7 @@ abstract final class StorageKeys {
   static const radiusMeters = '${_prefix}radius_m';
   static const alertPhone = '${_prefix}alert_phone';
   static const mapProvider = '${_prefix}map_provider';
+  static const alertService = '${_prefix}alert_service';
+  static const alertApiKey = '${_prefix}alert_api_key';
+  static const alertChatId = '${_prefix}alert_chat_id';
 }
