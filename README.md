@@ -112,7 +112,7 @@ flowchart TD
     M -- no --> X1["setup stops<br/>(device stays idle)"]
     M -- yes --> S{"SIM ready within 10 s?<br/>(AT+CPIN?)"}
     S -- no --> W1["Connect Wi-Fi<br/>(up to 30 s)"]
-    S -- yes --> C["Carrier sequence:<br/>VIVO → TIM → CLARO"]
+    S -- yes --> C["Carrier from the SIM (IMSI)<br/>→ its APN (VIVO, TIM or CLARO)"]
     C -- connected --> G["Internet over 4G"]
     C -- failed --> W1
     W1 -- connected --> WI["Internet over Wi-Fi"]
@@ -181,6 +181,7 @@ The two parts are independent: they are built with different tools and only talk
 |---|---|---|---|
 | `rastreador` | device | app **and** device | GNSS position (text) and, in the other direction, commands to the device |
 | `rastreador/ack` | device | – (available for monitoring) | command acknowledgment (JSON) |
+| `rastreador/status` | device | – (available for monitoring) | network report, answer to the `statusRede` command (JSON) |
 | `firstAttemptConnection` | device | – | `Communication working properly`, published on every successful MQTT connection |
 
 ### 4.3 Message formats
@@ -200,9 +201,32 @@ latitude: -7.5612345, longitude: -35.0012345
 | Field | Values |
 |---|---|
 | `status` | `ok` (command recognized and applied) or `ignored` (unknown command) |
-| `detail` | `executed` or `unknown command` |
+| `detail` | `executed`, `network status published` (for `statusRede`) or `unknown command` |
 | `network` | `4G`, `WiFi` or `NONE` – interface in use |
 | `millis` | time since the ESP32 booted, in ms |
+
+**Network report** (`rastreador/status`), answer to the `statusRede` command:
+
+```json
+{"type":"network_status","active":"WiFi",
+ "summary":"4G VIVO (APN zap.vivo.com.br): failed - no network registration: no signal (CSQ=99). In use: Wi-Fi 'my-network'",
+ "cellular":{"connected":false,"name":"VIVO","mcc_mnc":"72406","apn":"zap.vivo.com.br","operator":"",
+             "registration":"NOT_REGISTERED","attempt":"failed","detail":"no network registration: no signal (CSQ=99)",
+             "signal_dbm":null,"ip":""},
+ "wifi":{"connected":true,"name":"my-network","attempt":"connected","detail":"","signal_dbm":-55,"ip":"192.168.1.16"},
+ "millis":123456}
+```
+
+| Field | Meaning |
+|---|---|
+| `active` | interface in use: `4G`, `WiFi` or `NONE` |
+| `summary` | one line: carrier detected, APN, whether 4G connected and which network is in use |
+| `cellular.name` / `mcc_mnc` | carrier of the SIM and its code, read from the IMSI (`AT+CIMI`) |
+| `cellular.apn` | APN used in the last 4G attempt |
+| `cellular.operator` / `registration` | network the modem sees now (`AT+COPS?`) and the registration state |
+| `cellular.attempt` | `connected`, `failed`, `not_attempted`, `no_sim` or `unknown_carrier`; `detail` says why it failed |
+| `wifi.name` | Wi-Fi network (SSID) |
+| `signal_dbm` | signal in dBm, or `null` when unknown |
 
 **Formats accepted by the app** (tried in order – `CompositePositionParser`):
 
@@ -337,18 +361,20 @@ If the modem does not answer, or there is no internet or MQTT, `setup` stops and
 
 ### 5.5 Cellular network (4G)
 
-For each carrier, in order, the firmware runs the sequence below and stops at the first that works:
+The firmware reads the SIM IMSI (`AT+CIMI`, parsed from the raw answer); its first five digits (MCC+MNC) identify the carrier, and only that carrier's APN is used:
 
-| Carrier | APN | User | Password |
-|---|---|---|---|
-| VIVO | `zap.vivo.com.br` | `vivo` | `vivo` |
-| TIM | `timbrasil.br` | `tim` | `tim` |
-| CLARO | `java.claro.com.br` | `Claro` | `Claro` |
+| Carrier | MCC+MNC | APN | User | Password |
+|---|---|---|---|---|
+| VIVO | 724-06, 724-10, 724-11, 724-23 | `zap.vivo.com.br` | `vivo` | `vivo` |
+| TIM | 724-02, 724-03, 724-04 | `timbrasil.br` | `tim` | `tim` |
+| CLARO | 724-05 | `claro.com.br` | `claro` | `claro` |
 
-1. **State cleanup:** closes previous data, `AT+CGATT=0`, `AT+CGACT=0,1`, `AT+COPS=2`.
+Only a SIM from an unknown carrier (e.g. some virtual operators) makes the firmware try every APN in the table order. The attempt then follows these steps:
+
+1. **State cleanup:** closes previous data, `AT+CGATT=0`, `AT+CGACT=0,1` (no deregistration: `AT+COPS=2` would force a full network rescan).
 2. **Radio setup:** `AT+CFUN=1`, `AT+CREG=2`, `AT+CGREG=2`, `AT+CEREG=2`, `AT+CNMP=2` (automatic mode).
 3. **Automatic operator selection:** `AT+COPS=0`.
-4. **Registration** (up to 45 s): accepts "home" or "roaming". If the signal stays unknown (`CSQ=99`) for 3 readings, restarts the radio (`AT+CFUN=0` → `AT+CFUN=1`) and selects the operator again. If registration is denied, forces a new selection.
+4. **Registration** (up to **120 s**, checked every 2 s): accepts "home" or "roaming". A cold LTE scan can take 30–90 s, so the radio is restarted (`AT+CFUN=0` → `AT+CFUN=1`, new operator selection) only after **60 s** without any signal (`CSQ=99`). If registration is denied, forces a new selection.
 5. **Data:** `AT+CGATT=1` and `gprsConnect(APN, user, password)`; confirms with `isGprsConnected()` and logs the IP.
 
 The SIM is checked (`AT+CPIN?`) before and during registration; if it stops being ready, the attempt is aborted.
@@ -429,6 +455,7 @@ Messages received on `rastreador` (command names are protocol values):
 | `desligarMotor` | GPIO 17 low | `status: ok` |
 | `ligarLed` | GPIO 33 low (on) | `status: ok` |
 | `desligarLed` | GPIO 33 high (off) | `status: ok` |
+| `statusRede` | publishes the network report on `rastreador/status` (4.3) | `status: ok`, `detail: network status published` |
 | anything else | none | `status: ignored` |
 
 Every received message opens a **5 s priority window**: non-critical tasks (supervision, reconnections, GNSS) wait so the command is handled immediately.
@@ -453,13 +480,15 @@ All constants live in `src/core/config/app_config.h` (namespace `cfg`).
 | `kSimAbsentConfirmThreshold` / `kSimReadyConfirmThreshold` | 2 / 2 | readings that confirm SIM removal/return |
 | `kBootSimWaitMs` | 10 s | SIM wait at boot |
 | `kWifiConnectTimeoutMs` | 30 s | Wi-Fi connection wait |
-| Network registration | 45 s per carrier | `CellularLink::waitForRegistration` |
+| `kRegistrationTimeoutMs` | 120 s | mobile network registration wait |
+| `kRadioRecoveryAfterMs` | 60 s | continuous `CSQ=99` before restarting the radio |
+| `kRegistrationPollMs` | 2 s | signal/registration polling during registration |
 
 ### 5.13 Logs
 
 - Every step is logged with `[<millis> ms] [INFO|OK|WARN|ERROR]` and `==== STEP ====` headers.
-- With `#define DUMP_AT_COMMANDS` (on by default, in `rastreador.ino`), the AT traffic between ESP32 and modem is mirrored on the serial monitor (`StreamDebugger`). Comment it out to reduce the log volume.
-- The broker password never appears in the log (masked `AT+CMQTTCONNECT`).
+- `#define DUMP_AT_COMMANDS` (in `rastreador.ino`, **off by default**) mirrors all raw AT traffic between ESP32 and modem on the serial monitor (`StreamDebugger`). Enable it only for debugging: the raw dump also shows the MQTT password sent to the modem.
+- With the dump off, the broker password never appears in the log: `AT+CMQTTCONNECT` is logged masked (`********`), including the modem's echo of the command.
 
 ### 5.14 Flashing
 
@@ -831,7 +860,7 @@ With any MQTT client (e.g. the HiveMQ Cloud *Web Client*), publish to `rastreado
 latitude: -7.5612345, longitude: -35.0012345
 ```
 
-The point shows up on the map. Publishing a coordinate farther than the radius triggers the leave-the-area alert. Publishing `ligarLed` turns the board LED on and returns an ACK on `rastreador/ack`.
+The point shows up on the map. Publishing a coordinate farther than the radius triggers the leave-the-area alert. Publishing `ligarLed` turns the board LED on and returns an ACK on `rastreador/ack`. Publishing `statusRede` returns the network report on `rastreador/status`.
 
 ---
 
@@ -841,8 +870,9 @@ The point shows up on the map. Publishing a coordinate farther than the radius t
 |---|---|---|
 | `AutoBaud failed` | modem unpowered or wrong board in `utilities.h` | check the board selection and power; restart |
 | `SIM not available at boot` | SIM missing, loose or PIN-locked | reseat the SIM; remove the PIN on a phone |
-| repeated `CSQ=99 detected` | no cellular signal / antenna unplugged | check the LTE antenna; the firmware restarts the radio |
-| `Network registration failed before APN ...` | no carrier coverage | wait for the next carrier or use Wi-Fi |
+| repeated `No signal yet (CSQ=99)` | no cellular signal, antenna unplugged or a band the modem does not support | check the LTE antenna; the A7670**E** has no 700 MHz (B28), the main rural band in Brazil – prefer the A7670**SA**; send `statusRede` to see what was detected |
+| `Network registration failed before APN ...` | no carrier coverage | the device falls back to Wi-Fi; check coverage with `statusRede` |
+| `Unknown SIM carrier` | SIM from a carrier not in `cfg::kApns` | add its MCC+MNC and APN to `cfg::kApns` |
 | `gprsConnect() failed` | wrong APN or plan without data | check the plan; adjust `cfg::kApns` for another carrier |
 | `Certificate upload failed` / `Root CA unavailable in the modem` | certificate could not be stored | restart; the firmware retries |
 | `CMQTTCONNECT returned an error` / `Wi-Fi MQTT failed. rc=...` | wrong broker credentials or address | check `secrets.h` and the HiveMQ user |
@@ -907,6 +937,7 @@ This README and the [User Manual](USER_MANUAL.md) describe the code **exactly as
 | v3 | 12/2026 | app redesign with an in-house design system and motion design (original Lottie, Material Motion, micro-interactions); native and animated splash; local sign-in/register in SQLite with PBKDF2; full-screen map, draggable sheet, animated marker and alert banner; full-page settings; connection spinner, connected guard and unique client ID |
 | v3.1 | 12/2026 | app reorganized into `lib/app/{core,domain,data,presentation}` with one isolated module per screen (`PageModule`), `get_it` injection and `go_router` navigation; architecture and screen-removal checks; firmware reorganized into `src/{core,domain,data}` with use cases depending only on contracts (new `ISimMonitor`); all code, logs (including ACK details) and documentation in American English; 59 tests |
 | v3.2 | 12/2026 | selectable alert service through the `AlertService` contract and `AlertServiceRegistry`: WhatsApp (open chat), CallMeBot, WhatsApp Cloud API (Meta), Telegram bot and SMS through the phone's SIM (native Android channel); **Enviar teste** and Telegram chat detection in the settings; 80 tests |
+| v3.3 | 12/2026 | firmware: APN chosen from the SIM IMSI (no more trying every carrier), Claro APN updated to `claro.com.br`, registration wait of 120 s with the radio restarted only after 60 s without signal; new `statusRede` command with the network report on `rastreador/status` |
 
 ---
 

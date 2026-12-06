@@ -51,3 +51,16 @@ bool WifiLink::connect() {
   state_.useWifi();
   return true;
 }
+
+LinkStatus WifiLink::status() {
+  LinkStatus s;
+  s.name = ssid_;
+  s.connected = WiFi.status() == WL_CONNECTED;
+  s.attempt = s.connected ? "connected" : (state_.usingWifi ? "failed" : "not_attempted");
+  if (s.connected) {
+    s.hasSignal = true;
+    s.signalDbm = WiFi.RSSI();
+    s.ip = WiFi.localIP().toString();
+  }
+  return s;
+}

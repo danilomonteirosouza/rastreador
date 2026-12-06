@@ -261,7 +261,7 @@ Greyed-out services still need credentials in `secrets.dart` (ask whoever builds
 ### 8.3 SIM card and data plan
 
 - Use a SIM **without a PIN** and with an active data plan. The device sends little traffic but stays connected all the time.
-- When changing carriers, check that it is in the firmware list (Vivo, TIM, Claro). For another carrier, add its APN to `kApns` in `dispositivo/rastreador/src/core/config/app_config.h`.
+- When changing carriers, check that it is in the firmware list (Vivo, TIM, Claro). The device recognizes the carrier from the SIM by itself and uses the right APN. For another carrier, add its code (MCC+MNC) and APN to `kApns` in `dispositivo/rastreador/src/core/config/app_config.h`.
 
 ### 8.4 Passwords
 
@@ -304,7 +304,7 @@ To build new units or take the project to another school:
 | Build error `secrets.h: No such file` | create `secrets.h` from `secrets.example.h` (section 4.2) |
 | Serial monitor shows `AutoBaud failed` | check the board selected in `utilities.h` and the battery/power |
 | `SIM not available at boot` | reseat the SIM; disable the PIN on a phone |
-| Keeps trying to register on the network | no coverage; check the LTE antenna or use the fallback Wi-Fi |
+| Keeps trying to register on the network | no coverage; check the LTE antenna or use the fallback Wi-Fi. Publish `statusRede` on the `rastreador` topic (HiveMQ Web Client) and read the answer on `rastreador/status`: it shows the carrier detected, the APN, whether 4G connected and which network is in use |
 | Connected but no position | the GPS cannot see the sky; move to an open area and wait |
 | App shows **OFFLINE** | check the HiveMQ address, user and password and the phone internet |
 | The **CONECTAR** button does not respond | the app is already connecting or connected; to change the broker, tap **DESCONECTAR** first |

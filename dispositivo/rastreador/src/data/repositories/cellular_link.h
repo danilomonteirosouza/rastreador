@@ -14,13 +14,14 @@ class CellularLink : public INetworkLink {
   CellularLink(ModemAt& modem, SimMonitor& sim, NetworkState& state, PriorityWindow& priority, ILogger& log)
       : modem_(modem), sim_(sim), state_(state), priority_(priority), log_(log) {}
 
-  /// Tries the carriers in sequence (VIVO, TIM, CLARO).
+  /// Picks the APN from the SIM IMSI; tries every APN only for unknown carriers.
   bool connect() override;
   /// Closes the mobile data session.
   void disconnect() override;
   bool isHealthy() override;
   /// SIM, signal and registration in the log.
   void logDiagnostics() override;
+  LinkStatus status() override;
 
  private:
   bool connectWithApn(const cfg::ApnConfig& apn);
@@ -31,6 +32,12 @@ class CellularLink : public INetworkLink {
   bool recoverRadioFromUnknownSignal();
   bool waitForRegistration(unsigned long timeoutMs);
 
+  /// Carrier whose MCC+MNC matches the IMSI, or nullptr.
+  static const cfg::ApnConfig* findApnForImsi(const String& imsi);
+  void recordAttempt(const String& attempt, const String& detail);
+  /// SIM IMSI read with AT+CIMI (empty when unavailable).
+  String readImsi();
+  String currentOperator();
   static String regToString(int reg);
   static String csqToDbm(int csq);
 
@@ -39,4 +46,5 @@ class CellularLink : public INetworkLink {
   NetworkState& state_;
   PriorityWindow& priority_;
   ILogger& log_;
+  LinkStatus last_;  // outcome of the last connect() (carrier, APN, result)
 };

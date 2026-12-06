@@ -53,6 +53,10 @@ bool ModemAt::sendExpectLogged(const String& cmd, const String& shownCmd, const 
   String resp;
   bool ok = waitFor(resp, timeoutMs, expect1, expect2);
 
+  // The modem echoes commands: a masked command (e.g. with the MQTT password)
+  // must not reappear in the answer that is logged or handed to the caller.
+  if (shownCmd != cmd) resp.replace(cmd, shownCmd);
+
   String logResp = flattenAtResponse(resp);
   if (logResp.length()) {
     log_.info(shownCmd + " => " + logResp);

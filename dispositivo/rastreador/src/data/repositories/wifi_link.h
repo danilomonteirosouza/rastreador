@@ -21,6 +21,7 @@ class WifiLink : public INetworkLink {
   bool connect() override;
   void disconnect() override;
   bool isHealthy() override;
+  LinkStatus status() override;
   bool isAssociated();
 
  private:

@@ -17,6 +17,73 @@ String CellularLink::csqToDbm(int csq) {
   return String(-113 + (2 * csq)) + " dBm";
 }
 
+const cfg::ApnConfig* CellularLink::findApnForImsi(const String& imsi) {
+  if (imsi.length() < 5) return nullptr;
+  String plmn = imsi.substring(0, 5);
+  for (int i = 0; i < cfg::kApnCount; i++) {
+    String list = "," + String(cfg::kApns[i].plmns) + ",";
+    if (list.indexOf("," + plmn + ",") >= 0) return &cfg::kApns[i];
+  }
+  return nullptr;
+}
+
+String CellularLink::readImsi() {
+  // Parsed from the raw answer: the modem echoes commands, so the IMSI is the
+  // first run of 6+ digits after the echoed "AT+CIMI".
+  for (int tryNo = 0; tryNo < 3; tryNo++) {
+    String resp;
+    modem_.sendOk("AT+CIMI", 3000, &resp);
+    int from = resp.indexOf("CIMI");
+    from = from >= 0 ? from + 4 : 0;
+    String digits;
+    for (unsigned int i = from; i < resp.length(); i++) {
+      char ch = resp[i];
+      if (ch >= '0' && ch <= '9') {
+        digits += ch;
+      } else if (digits.length() >= 6) {
+        break;
+      } else {
+        digits = "";
+      }
+    }
+    if (digits.length() >= 6) return digits;
+    delay(500);
+  }
+  return "";
+}
+
+void CellularLink::recordAttempt(const String& attempt, const String& detail) {
+  last_.attempt = attempt;
+  last_.detail = detail;
+}
+
+String CellularLink::currentOperator() {
+  String resp;
+  if (!modem_.sendOk("AT+COPS?", 2500, &resp)) return "";
+  int q1 = resp.indexOf('"');
+  int q2 = q1 >= 0 ? resp.indexOf('"', q1 + 1) : -1;
+  return (q1 >= 0 && q2 > q1) ? resp.substring(q1 + 1, q2) : "";
+}
+
+LinkStatus CellularLink::status() {
+  LinkStatus s = last_;
+  int sim = sim_.status();
+  if (sim != SimMonitor::kReady) {
+    s.attempt = "no_sim";
+    s.detail = "SIM " + SimMonitor::toString(sim);
+    return s;
+  }
+  int16_t csq = modem_.gsm().getSignalQuality();
+  s.hasSignal = csq != 99;
+  s.signalDbm = s.hasSignal ? -113 + (2 * csq) : 0;
+  int reg = modem_.gsm().getRegistrationStatus();
+  s.registration = regToString(reg);
+  s.operatorName = currentOperator();
+  s.connected = state_.usingGsm && modem_.gsm().isGprsConnected();
+  s.ip = s.connected ? modem_.gsm().getLocalIP() : "";
+  return s;
+}
+
 void CellularLink::disconnect() {
   log_.info("Closing the previous mobile data session");
   modem_.gsm().gprsDisconnect();
@@ -96,12 +163,8 @@ bool CellularLink::cleanNetworkStateBeforeApn() {
     log_.warn("AT+CGACT=0,1 not confirmed");
   }
 
-  if (modem_.sendOk("AT+COPS=2", 15000)) {
-    log_.ok("Deregistration requested");
-    anyOk = true;
-  } else {
-    log_.warn("AT+COPS=2 not confirmed");
-  }
+  // No AT+COPS=2 (deregistration): it forces a full network rescan and the
+  // modem may take longer than the command timeout to answer.
 
   delay(1200);
   modem_.sendOk("AT+CGATT?", 1200);
@@ -156,7 +219,8 @@ bool CellularLink::waitForRegistration(unsigned long timeoutMs) {
   forceAutomaticOperatorSelection();
 
   unsigned long start = millis();
-  int csq99Count = 0;
+  unsigned long noSignalSince = 0;  // 0 = signal seen (or not measured yet)
+  unsigned long lastNoSignalLog = 0;
   int lastReg = -999;
   int lastCsq = -999;
 
@@ -187,16 +251,21 @@ bool CellularLink::waitForRegistration(unsigned long timeoutMs) {
       return true;
     }
 
+    // No signal: let the modem scan; restart the radio only after a long stretch.
     if (csq == 99) {
-      csq99Count++;
-      log_.warn("CSQ=99 detected (" + String(csq99Count) + "x in a row)");
-      if (csq99Count >= 3) {
+      unsigned long now = millis();
+      if (noSignalSince == 0) noSignalSince = now;
+      unsigned long silent = now - noSignalSince;
+      if (now - lastNoSignalLog >= 10000UL) {
+        log_.warn("No signal yet (CSQ=99) for " + String(silent / 1000) + " s. Modem still scanning.");
+        lastNoSignalLog = now;
+      }
+      if (silent >= cfg::kRadioRecoveryAfterMs) {
         recoverRadioFromUnknownSignal();
-        csq99Count = 0;
-        delay(1500);
+        noSignalSince = 0;
       }
     } else {
-      csq99Count = 0;
+      noSignalSince = 0;
     }
 
     if (reg == 3) {
@@ -204,7 +273,7 @@ bool CellularLink::waitForRegistration(unsigned long timeoutMs) {
       forceAutomaticOperatorSelection();
     }
 
-    delay(1500);
+    delay(cfg::kRegistrationPollMs);
   }
 
   log_.err("Mobile network registration failed");
@@ -224,6 +293,8 @@ bool CellularLink::connectWithApn(const cfg::ApnConfig& apn) {
   }
 
   log_.step("4G ATTEMPT - " + String(apn.carrier));
+  last_.apn = apn.apn;
+  if (last_.name.length() == 0) last_.name = apn.carrier;
   log_.info("APN: " + String(apn.apn));
   log_.info("APN user: " + String(apn.user));
 
@@ -234,8 +305,11 @@ bool CellularLink::connectWithApn(const cfg::ApnConfig& apn) {
     return false;
   }
 
-  if (!waitForRegistration(45000UL)) {
+  if (!waitForRegistration(cfg::kRegistrationTimeoutMs)) {
     log_.err("Network registration failed before APN " + String(apn.carrier));
+    int16_t csq = modem_.gsm().getSignalQuality();
+    recordAttempt("failed", csq == 99 ? "no network registration: no signal (CSQ=99)"
+                                      : "no network registration (CSQ=" + String(csq) + ")");
     return false;
   }
 
@@ -255,6 +329,7 @@ bool CellularLink::connectWithApn(const cfg::ApnConfig& apn) {
   if (!modem_.gsm().gprsConnect(apn.apn, apn.user, apn.pass)) {
     log_.err("gprsConnect() failed for " + String(apn.carrier));
     logDiagnostics();
+    recordAttempt("failed", "registered, but the data session (APN) was refused");
     return false;
   }
 
@@ -268,6 +343,7 @@ bool CellularLink::connectWithApn(const cfg::ApnConfig& apn) {
   if (!modem_.gsm().isGprsConnected()) {
     log_.err("Mobile data did not stay up on " + String(apn.carrier));
     logDiagnostics();
+    recordAttempt("failed", "data session dropped right after opening");
     return false;
   }
 
@@ -283,6 +359,7 @@ bool CellularLink::connectWithApn(const cfg::ApnConfig& apn) {
 
   state_.useGsm();
   sim_.resetDebounce();
+  recordAttempt("connected", "");
   return true;
 }
 
@@ -295,10 +372,24 @@ bool CellularLink::connect() {
   int simStatus = sim_.status();
   if (simStatus != SimMonitor::kReady) {
     log_.warn("4G sequence aborted. SIM not ready: " + SimMonitor::toString(simStatus));
+    recordAttempt("no_sim", "SIM " + SimMonitor::toString(simStatus));
     return false;
   }
 
-  log_.step("CARRIER SEQUENCE");
+  log_.step("CARRIER SELECTION");
+  String imsi = readImsi();
+  const cfg::ApnConfig* match = findApnForImsi(imsi);
+  last_ = LinkStatus();
+  last_.code = imsi.substring(0, 5);
+  if (match != nullptr) {
+    last_.name = match->carrier;
+    log_.ok("SIM carrier: " + String(match->carrier) + " (MCC+MNC " + imsi.substring(0, 5) + ")");
+    if (connectWithApn(*match)) return true;
+    log_.err("4G attempt failed on " + String(match->carrier));
+    return false;
+  }
+  log_.warn("Unknown SIM carrier (IMSI prefix '" + imsi.substring(0, 5) + "'). Trying every APN.");
+  last_.name = "UNKNOWN";
 
   for (int i = 0; i < cfg::kApnCount; i++) {
     if (priority_.isActive()) {
@@ -310,5 +401,8 @@ bool CellularLink::connect() {
   }
 
   log_.err("Every 4G attempt failed");
+  last_.name = "UNKNOWN";
+  last_.apn = "";
+  recordAttempt("unknown_carrier", "unknown SIM carrier; every APN failed");
   return false;
 }

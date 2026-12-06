@@ -14,6 +14,69 @@ String CommandProcessor::buildAck(const String& command, const String& status, c
   return payload;
 }
 
+namespace {
+
+String jsonEscape(const String& value) {
+  String out;
+  for (unsigned int i = 0; i < value.length(); i++) {
+    char ch = value[i];
+    if (ch == '"' || ch == '\\') out += '\\';
+    if (static_cast<unsigned char>(ch) >= 0x20) out += ch;  // keeps UTF-8, drops control chars
+  }
+  return out;
+}
+
+String jsonString(const String& value) { return "\"" + jsonEscape(value) + "\""; }
+
+String linkJson(const LinkStatus& s, bool cellular) {
+  String json = "{";
+  json += "\"connected\":" + String(s.connected ? "true" : "false") + ",";
+  json += "\"name\":" + jsonString(s.name) + ",";
+  if (cellular) {
+    json += "\"mcc_mnc\":" + jsonString(s.code) + ",";
+    json += "\"apn\":" + jsonString(s.apn) + ",";
+    json += "\"operator\":" + jsonString(s.operatorName) + ",";
+    json += "\"registration\":" + jsonString(s.registration) + ",";
+  }
+  json += "\"attempt\":" + jsonString(s.attempt) + ",";
+  json += "\"detail\":" + jsonString(s.detail) + ",";
+  json += "\"signal_dbm\":" + (s.hasSignal ? String(s.signalDbm) : String("null")) + ",";
+  json += "\"ip\":" + jsonString(s.ip);
+  json += "}";
+  return json;
+}
+
+}  // namespace
+
+String CommandProcessor::buildNetworkStatus() {
+  LinkStatus cell = cellular_.status();
+  LinkStatus wifi = wifi_.status();
+
+  // One-line answer: what was detected, which APN, did it connect, which network is in use.
+  String summary = "4G " + (cell.name.length() ? cell.name : String("-"));
+  if (cell.apn.length()) summary += " (APN " + cell.apn + ")";
+  summary += ": " + cell.attempt;
+  if (cell.detail.length()) summary += " - " + cell.detail;
+  summary += ". In use: ";
+  if (state_.usingGsm) {
+    summary += "4G";
+  } else if (state_.usingWifi) {
+    summary += "Wi-Fi '" + wifi.name + "'";
+  } else {
+    summary += "none";
+  }
+
+  String json = "{";
+  json += "\"type\":\"network_status\",";
+  json += "\"active\":\"" + String(state_.shortName()) + "\",";
+  json += "\"summary\":" + jsonString(summary) + ",";
+  json += "\"cellular\":" + linkJson(cell, true) + ",";
+  json += "\"wifi\":" + linkJson(wifi, false) + ",";
+  json += "\"millis\":" + String(millis());
+  json += "}";
+  return json;
+}
+
 void CommandProcessor::handle(const String& topic, const String& payload) {
   log_.tagged("[MQTT]", "Message received on topic [" + topic + "]: " + payload);
 
@@ -36,6 +99,12 @@ void CommandProcessor::handle(const String& topic, const String& payload) {
   } else if (payload == "desligarLed") {
     actuator_.ledOff();
     log_.ok("Command applied: external LED off");
+  } else if (payload == "statusRede") {
+    String report = buildNetworkStatus();
+    log_.info("Network status: " + report);
+    bool sent = publish_ && publish_(cfg::kTopicStatus, report);
+    detail = sent ? "network status published" : "network status not published";
+    log_.ok("Command applied: network status");
   } else {
     recognized = false;
     detail = "unknown command";

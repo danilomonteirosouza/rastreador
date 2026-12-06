@@ -9,26 +9,33 @@
 #include "../../core/utils/priority_window.h"
 #include "../entities/network_state.h"
 #include "../repositories/i_actuator.h"
+#include "../repositories/i_network_link.h"
 
 /// Publishes [payload] on [topic]; returns `true` when sent.
 using Publisher = std::function<bool(const String& topic, const String& payload)>;
 
 class CommandProcessor {
  public:
-  CommandProcessor(IActuator& actuator, NetworkState& state, PriorityWindow& priority, ILogger& log)
-      : actuator_(actuator), state_(state), priority_(priority), log_(log) {}
+  CommandProcessor(IActuator& actuator, INetworkLink& cellular, INetworkLink& wifi, NetworkState& state,
+                   PriorityWindow& priority, ILogger& log)
+      : actuator_(actuator), cellular_(cellular), wifi_(wifi), state_(state), priority_(priority), log_(log) {}
 
   void setPublisher(Publisher publisher) { publish_ = publisher; }
 
   /// Handles an incoming message: opens the priority window, runs the command
-  /// (ligarMotor, desligarMotor, ligarLed, desligarLed) and publishes the ACK.
+  /// (ligarMotor, desligarMotor, ligarLed, desligarLed, statusRede) and publishes the ACK.
   void handle(const String& topic, const String& payload);
 
   /// ACK JSON: {"type":"ack","cmd":...,"status":...,"detail":...,"network":...,"millis":...}.
   String buildAck(const String& command, const String& status, const String& detail) const;
 
+  /// Network report JSON published on rastreador/status by "statusRede".
+  String buildNetworkStatus();
+
  private:
   IActuator& actuator_;
+  INetworkLink& cellular_;
+  INetworkLink& wifi_;
   NetworkState& state_;
   PriorityWindow& priority_;
   ILogger& log_;

@@ -43,8 +43,9 @@
 #include "src/domain/usecases/connectivity_manager.h"
 #include "src/domain/usecases/tracker_service.h"
 
-// Mirrors all TinyGSM AT traffic on the serial monitor (comment out to disable).
-#define DUMP_AT_COMMANDS
+// Uncomment to mirror ALL raw AT traffic on the serial monitor (debug only).
+// Warning: the raw dump also shows the MQTT password sent to the modem.
+// #define DUMP_AT_COMMANDS
 
 // ---------------------------------------------------------------- composition
 SerialLogger logger(Serial);
@@ -68,7 +69,7 @@ WifiMqttTransport wifiMqtt(wifi, network, priority, logger);
 A7670Gnss gnss(modem, logger);
 
 ConnectivityManager connectivity(cellular, wifi, sim, modemMqtt, wifiMqtt, network, priority, logger);
-CommandProcessor commands(outputs, network, priority, logger);
+CommandProcessor commands(outputs, cellular, wifi, network, priority, logger);
 TrackerService tracker(gnss, priority, logger);
 
 void wireDependencies() {

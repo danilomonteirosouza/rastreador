@@ -1,6 +1,8 @@
 // Contract: internet link (4G, Wi-Fi...).
 #pragma once
 
+#include "../entities/link_status.h"
+
 class INetworkLink {
  public:
   virtual ~INetworkLink() = default;
@@ -11,4 +13,6 @@ class INetworkLink {
   virtual bool isHealthy() = 0;
   /// Extra diagnostics in the log (optional).
   virtual void logDiagnostics() {}
+  /// Current state and the outcome of the last connection attempt.
+  virtual LinkStatus status() { return LinkStatus(); }
 };
